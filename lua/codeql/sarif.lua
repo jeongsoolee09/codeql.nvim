@@ -26,18 +26,23 @@ local M = {}
 ---- startColumn: start column number of the node
 ---- endColumn: end column number of the node
 
+-- OPTS.path is the SARIF file, or OPTS.decoded its already decoded contents,
+-- and OPTS.results the results to process, all of them by default
 function M.process_sarif(opts)
-  if not util.is_file(opts.path) then
-    return
+  local decoded = opts.decoded
+  if not decoded then
+    if not util.is_file(opts.path) then
+      return
+    end
+    decoded = util.read_json_file(opts.path)
+    if not decoded then
+      return
+    end
   end
   config.sarif.path = opts.path
-  local decoded = util.read_json_file(opts.path)
-  if not decoded then
-    return
-  end
 
   -- TODO: handle multiple runs if thats even a thing
-  local results = decoded.runs[1].results
+  local results = opts.results or decoded.runs[1].results or {}
 
   -- check if the SARIF file contains source code artifacts
   local artifacts = decoded.runs[1].artifacts
@@ -55,8 +60,10 @@ function M.process_sarif(opts)
     versionControlProvenance = decoded.runs[1].versionControlProvenance[1]
   end
 
-  util.message("Sarif: " .. opts.path)
-  util.message("Results: " .. #results)
+  if not opts.results then
+    util.message("Sarif: " .. opts.path)
+    util.message("Results: " .. #results)
+  end
 
   local issues = {}
 
@@ -149,7 +156,7 @@ function M.process_sarif(opts)
             local mark
             if 1 == j then
               mark = "⭃"
-            elseif #t.locations == i then
+            elseif #t.locations == j then
               mark = "⦿"
             else
               mark = "→"
@@ -258,7 +265,7 @@ function M.process_sarif(opts)
         if opts.group_by == "sink" then
           -- last node is the message node, so sink is #nodes - 1
           primary_node = p[1][#p[1] - 1]
-        elseif opts.panel.group_by == "source" then
+        elseif opts.group_by == "source" then
           -- first node is the message node, so source is 1
           primary_node = p[1][1]
         else

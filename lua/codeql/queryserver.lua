@@ -82,7 +82,7 @@ function M.get_lsp_client_id()
   if lsp_client_id then
     return lsp_client_id
   else
-    local lsp_clients = vim.lsp.get_active_clients()
+    local lsp_clients = vim.lsp.get_clients and vim.lsp.get_clients() or vim.lsp.get_active_clients()
     for _, lsp_client in ipairs(lsp_clients) do
       if lsp_client.name == "codeqlls" then
         lsp_client_id = lsp_client.id
@@ -210,7 +210,9 @@ function M.run_query(opts)
 
   local bufnr = opts.bufnr
   local queryPath = opts.query
-  local bqrsPath = string.format(vim.fn.tempname(), ".bqrs")
+  local base = vim.fn.tempname()
+  local bqrsPath = base .. ".bqrs"
+  local logPath = config.values.evaluator_log and (base .. ".evaluator-log.jsonl") or nil
 
   local additionalPacks = util.get_additional_packs()
 
@@ -227,7 +229,7 @@ function M.run_query(opts)
       -- do we want Datalog Intermediary Language dumps?
       -- https://codeql.github.com/docs/codeql-overview/codeql-glossary/#dil
       -- dilPath = "",
-      -- logPath = "",
+      logPath = logPath,
       target = opts.quick_eval and {
         quickEval = {
           quickEvalPos = {
@@ -237,6 +239,7 @@ function M.run_query(opts)
             endLine = opts.endLine,
             endColumn = opts.endColumn,
           },
+          countOnly = opts.count_only or nil,
         },
       } or {
         query = { xx = "" },
@@ -261,9 +264,13 @@ function M.run_query(opts)
           bufnr = bufnr,
           db_path = dbPath,
           query_path = queryPath,
-          query_kind = opts.metadata["kind"],
-          query_id = opts.metadata["id"],
+          -- quick evaluation results are the predicate's, not alerts
+          query_kind = not opts.quick_eval and opts.metadata and opts.metadata["kind"] or nil,
+          query_id = not opts.quick_eval and opts.metadata and opts.metadata["id"] or nil,
           save_bqrs = true,
+          log_path = logPath and util.is_file(logPath) and logPath or nil,
+          quick_eval = opts.quick_eval,
+          count_only = opts.count_only,
         }, loader.process_results)
       end
     elseif resp["resultType"] == 1 then
@@ -289,7 +296,7 @@ function M.run_query(opts)
   _, last_rpc_msg_id = M.client.request("evaluation/runQuery", runQuery_params, runQuery_callback)
 end
 
-function M.register_database(database)
+function M.register_database(database, cb)
   if not M.client then
     M.client = M.start_server()
   end
@@ -333,6 +340,9 @@ function M.register_database(database)
       util.err_message(string.format("Error registering database %s", vim.inspect(err)))
     else
       util.message(string.format("Successfully registered %s", result.registeredDatabases[1]))
+      if cb then
+        cb()
+      end
       -- TODO: add option to open the drawer automatically
       --require 'codeql.explorer'.draw()
     end
@@ -384,8 +394,11 @@ end
 
 function M.stop_server()
   if M.client then
-    local handle = M.client.handle
-    handle:kill()
+    if M.client.terminate then
+      M.client.terminate()
+    elseif M.client.handle then
+      M.client.handle:kill()
+    end
     M.client = nil
   end
 end

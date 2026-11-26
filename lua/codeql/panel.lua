@@ -113,8 +113,19 @@ local function print_help(bufnr)
     print_to_panel(bufnr, '" --------- General ---------')
     print_to_panel(bufnr, '" <CR>: Jump to tag definition')
     print_to_panel(bufnr, '" p: As above, but dont change window')
+    print_to_panel(bufnr, '" K: Preview the location')
     print_to_panel(bufnr, '" P: Previous path')
     print_to_panel(bufnr, '" N: Next path')
+    print_to_panel(bufnr, '" ]a/[a: Next/previous alert')
+    print_to_panel(bufnr, '" ]l/[l: Next/previous location of the alert')
+    print_to_panel(bufnr, '" gl: Go to a location of this page')
+    print_to_panel(bufnr, '" D: Toggle diagnostics')
+    print_to_panel(bufnr, '"')
+    print_to_panel(bufnr, '" --------- Results ---------')
+    print_to_panel(bufnr, '" >/<: Next/previous page')
+    print_to_panel(bufnr, '" gp: Go to page')
+    print_to_panel(bufnr, '" S: Sort by column')
+    print_to_panel(bufnr, '" R: Choose result set')
     print_to_panel(bufnr, '"')
     print_to_panel(bufnr, '" --------- Filters ---------')
     print_to_panel(bufnr, '" f: Label filter')
@@ -263,7 +274,7 @@ local function print_tree_nodes(bufnr, issue, indent_level)
   util.debug("Existing panel.print_tree_nodes()", { start_time = start_time })
 end
 
-local function print_header(bufnr, issues)
+local function print_header(bufnr, issues, header)
   util.debug "Entering panel.print_header()"
   if config.database.path then
     local hl = { CodeqlPanelInfo = { { 0, string.len "Database:" } } }
@@ -277,6 +288,10 @@ local function print_header(bufnr, issues)
   local hl = { CodeqlPanelInfo = { { 0, string.len "Issues:" } } }
   -- print_to_panel(bufnr, "Issues:   " .. table.getn(issues), hl)
   print_to_panel(bufnr, "Issues:   " .. #issues, hl)
+  for _, line in ipairs(header or {}) do
+    local label_end = string.find(line, ":", 1, true) or 0
+    print_to_panel(bufnr, line, { CodeqlPanelInfo = { { 0, label_end } } })
+  end
 end
 
 local function get_column_names(columns, max_lengths)
@@ -484,15 +499,18 @@ local function render_content(bufnr)
   print_help(bufnr)
 
   if #panel.issues > 0 then
-    print_header(bufnr, panel.issues)
+    print_header(bufnr, panel.issues, panel.header)
     print_to_panel(bufnr, "")
+    panel.content_start = vim.api.nvim_buf_line_count(bufnr) + 1
     for _, query in ipairs(panel.queries) do
       print_issues(bufnr, query)
     end
 
     local win = get_panel_window(bufnr)
     local lcount = vim.api.nvim_buf_line_count(bufnr)
-    vim.api.nvim_win_set_cursor(win, { math.min(7, lcount), 0 })
+    if win then
+      vim.api.nvim_win_set_cursor(win, { math.min(panel.content_start, lcount), 0 })
+    end
   else
     print_to_panel(bufnr, "No results found.")
   end
@@ -561,7 +579,7 @@ function M.apply_mappings()
   vim.api.nvim_buf_set_keymap(
     bufnr,
     "n",
-    "s",
+    "K",
     [[<cmd>lua require'codeql.panel'.preview_snippet(true)<CR>]],
     { script = true, silent = true }
   )
@@ -635,6 +653,24 @@ function M.apply_mappings()
     [[<cmd>lua require'codeql.panel'.filter_shortest_path()<CR>]],
     { script = true, silent = true }
   )
+  local keys = {
+    [">"] = { "codeql.results", "next_page", "Next page of results" },
+    ["<"] = { "codeql.results", "prev_page", "Previous page of results" },
+    ["gp"] = { "codeql.results", "goto_page", "Go to a page of results" },
+    ["S"] = { "codeql.results", "sort", "Sort the results by a column" },
+    ["R"] = { "codeql.results", "choose_result_set", "Choose the result set" },
+    ["D"] = { "codeql.diagnostics", "toggle", "Toggle diagnostics for the results" },
+    ["]a"] = { "codeql.alerts", "next_alert", "Next alert" },
+    ["[a"] = { "codeql.alerts", "prev_alert", "Previous alert" },
+    ["]l"] = { "codeql.alerts", "next_location", "Next location of the alert" },
+    ["[l"] = { "codeql.alerts", "prev_location", "Previous location of the alert" },
+    ["gl"] = { "codeql.alerts", "pick_location", "Go to a location of the results" },
+  }
+  for lhs, spec in pairs(keys) do
+    vim.keymap.set("n", lhs, function()
+      require(spec[1])[spec[2]]()
+    end, { buffer = bufnr, silent = true, nowait = true, desc = spec[3] })
+  end
 end
 
 local function unhide_issues(issues)
@@ -722,11 +758,16 @@ function M.toggle_mode()
   elseif panel.mode == "table" then
     panel.mode = "tree"
   end
+  if panel.state then
+    panel.state.mode = panel.mode
+  end
   M.render {
     issues = panel.issues,
     source = panel.source,
     mode = panel.mode,
     columns = panel.columns,
+    header = panel.header,
+    state = panel.state,
     panel_name = vim.fn.bufname(bufnr),
   }
 end
@@ -734,8 +775,9 @@ end
 local function get_enclosing_issue(line)
   local bufnr = vim.api.nvim_get_current_buf()
   local line_map = M.panels[bufnr].line_map
+  local first = M.panels[bufnr].content_start or 7
   local entry
-  while line >= 7 do
+  while line >= first do
     entry = line_map[line]
     if
       entry
@@ -758,6 +800,7 @@ function M.toggle_fold()
   local enc_line, issue = get_enclosing_issue(line)
   if issue and vim.tbl_contains(vim.tbl_keys(issue), "is_folded") then
     issue.is_folded = not issue.is_folded
+    M.panels[bufnr].is_folded_set = true
     render_keep_view(bufnr, line)
     vim.api.nvim_win_set_cursor(0, { enc_line, 0 })
   end
@@ -777,7 +820,9 @@ function M.set_fold_level(level)
   local bufnr = vim.api.nvim_get_current_buf()
   local line_map = M.panels[bufnr].line_map
   for k, _ in pairs(line_map) do
-    line_map[k].obj.is_folded = level
+    if line_map[k].obj then
+      line_map[k].obj.is_folded = level
+    end
   end
   render_keep_view(bufnr)
 end
@@ -787,7 +832,7 @@ function M.change_path(offset)
   local line = vim.fn.line "."
   local enc_line, issue = get_enclosing_issue(line)
 
-  if issue.active_path then
+  if issue and issue.active_path then
     if issue.active_path == 1 and offset == -1 then
       issue.active_path = #issue.paths
     elseif issue.active_path == #issue.paths and offset == 1 then
@@ -829,8 +874,57 @@ local function get_current_node()
   return node
 end
 
+-- returns a window to show source code in, other than a panel or a floating window
+function M.get_main_window()
+  local function usable(win)
+    if not win or win == 0 or not vim.api.nvim_win_is_valid(win) then
+      return false
+    end
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+      return false
+    end
+    local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
+    return ft ~= "codeql_panel" and ft ~= "codeql_performance"
+  end
+  local current = vim.api.nvim_get_current_win()
+  if usable(current) then
+    return current
+  end
+  local previous = vim.fn.win_getid(vim.fn.winnr "#")
+  if usable(previous) then
+    return previous
+  end
+  local widest, width = nil, -1
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if usable(w) and vim.api.nvim_win_get_width(w) > width then
+      widest, width = w, vim.api.nvim_win_get_width(w)
+    end
+  end
+  if widest then
+    return widest
+  end
+  vim.cmd "noautocmd topleft vsplit"
+  return vim.api.nvim_get_current_win()
+end
+
 function M.jump_to_code(stay_in_panel)
   local node = get_current_node()
+  if not node or not node.visitable then
+    return
+  end
+  local bufnr = vim.api.nvim_get_current_buf()
+  local issue = M.get_current_issue(bufnr)
+  if issue then
+    require("codeql.alerts").note_visit(bufnr, issue, node)
+  end
+  M.jump_to_node(node, { stay_in_panel = stay_in_panel })
+end
+
+-- shows the location of NODE in a window, chosen with window-picker unless
+-- OPTS.target_winid is given, OPTS.stay_in_panel goes back to the current window
+function M.jump_to_node(node, opts)
+  opts = opts or {}
+  local stay_in_panel = opts.stay_in_panel
   if not node or not node.visitable then
     return
   end
@@ -872,12 +966,19 @@ function M.jump_to_code(stay_in_panel)
   local panel_winid = vim.fn.win_getid()
 
   -- choose the target window to open the file in
-  local target_winid = require("window-picker").pick_window()
+  local target_winid = opts.target_winid
+  if not target_winid then
+    local ok, picker = pcall(require, "window-picker")
+    target_winid = ok and picker.pick_window() or M.get_main_window()
+  end
+  if not target_winid then
+    return
+  end
 
   -- go to the target window
   vim.fn.win_gotoid(target_winid)
 
-  local opts = {
+  opts = {
     nwo = nwo,
     revisionId = revisionId,
     line = node.line,
@@ -891,10 +992,10 @@ function M.jump_to_code(stay_in_panel)
     range_ns = range_ns,
   }
 
-  local bufnr = vim.fn.bufnr(bufname)
+  local bufnr = vim.fn.bufnr("^" .. bufname .. "$")
   if bufnr > -1 then
     -- buffer already exists, show it
-    vim.api.nvim_command(string.format("buffer %s", bufname))
+    vim.api.nvim_win_set_buf(target_winid, bufnr)
     if opts.line then
       util.jump_to_line(opts)
     end
@@ -920,6 +1021,16 @@ function M.jump_to_code(stay_in_panel)
   end
   if bufnr > -1 then
     vim.api.nvim_win_set_buf(target_winid, bufnr)
+    if source == "file_system" then
+      vim.fn.bufload(bufnr)
+      if opts.line then
+        util.jump_to_line(opts)
+      end
+      if opts.startLine and opts.endLine and opts.startColumn and opts.endColumn then
+        util.highlight_range(bufnr, opts)
+      end
+    end
+    require("codeql.diagnostics").apply(bufnr)
   else
     util.err_message("Cannot find source code for " .. filename .. " in " .. source)
   end
@@ -1081,11 +1192,15 @@ function M.render(opts)
     source = opts.source or "raw",
     columns = opts.columns or {},
     mode = opts.mode or "table",
+    header = opts.header,
+    state = opts.state,
     line_map = {},
   }
 
-  -- split issues in groups according to the query that generated them
+  -- split issues in groups according to the query that generated them,
+  -- keeping the order the issues come in
   local query_groups = {}
+  local query_ids = {}
   for _, issue in ipairs(issues) do
     -- pre-compute expensive values
     issue.label = generate_issue_label(issue.node)
@@ -1095,16 +1210,17 @@ function M.render(opts)
       table.insert(query_groups[issue.query_id], issue)
     else
       query_groups[issue.query_id] = { issue }
+      table.insert(query_ids, issue.query_id)
     end
   end
 
   local queries = {}
-  local folded = #vim.tbl_keys(query_groups) > 1 and true or false
-  for query_id, query_issues in pairs(query_groups) do
+  local folded = #query_ids > 1 and true or false
+  for _, query_id in ipairs(query_ids) do
     local query = {
       mode = opts.mode or "table",
-      columns = opts.columns and opts[query_id] or {},
-      issues = query_issues,
+      columns = opts.columns and opts.columns[query_id] or {},
+      issues = query_groups[query_id],
       is_folded = folded,
       label = query_id,
     }
@@ -1113,6 +1229,109 @@ function M.render(opts)
   M.panels[bufnr].queries = queries
 
   render_content(bufnr)
+  if opts.on_render then
+    opts.on_render(bufnr)
+  end
+end
+
+-- returns the buffer of the results panel, the current buffer if it's one
+function M.get_panel_bufnr()
+  local current = vim.api.nvim_get_current_buf()
+  if M.panels[current] then
+    return current
+  end
+  local bufnr = vim.fn.bufnr "__CodeQLPanel__"
+  if bufnr > -1 and M.panels[bufnr] then
+    return bufnr
+  end
+  for b, _ in pairs(M.panels) do
+    if vim.api.nvim_buf_is_valid(b) then
+      return b
+    end
+  end
+end
+
+-- returns the issues of the panel in BUFNR, in the order they are shown
+function M.get_issues(bufnr)
+  local panel = M.panels[bufnr]
+  local issues = {}
+  if not panel then
+    return issues
+  end
+  for _, query in ipairs(panel.queries or {}) do
+    for _, issue in ipairs(query.issues) do
+      if not issue.hidden then
+        table.insert(issues, issue)
+      end
+    end
+  end
+  return issues
+end
+
+local function issue_line(bufnr, issue)
+  local line_map = M.panels[bufnr].line_map
+  local lines = vim.tbl_keys(line_map)
+  table.sort(lines)
+  for _, line in ipairs(lines) do
+    local entry = line_map[line]
+    if entry and entry.obj then
+      if entry.kind == "issue" and entry.obj == issue then
+        return line
+      elseif entry.kind == "row" and entry.obj.columns == issue.paths[1] then
+        return line
+      end
+    end
+  end
+end
+
+-- moves the cursor of the panel in BUFNR to ISSUE, unfolding its query
+function M.focus_issue(bufnr, issue)
+  local panel = M.panels[bufnr]
+  if not panel then
+    return
+  end
+  local line = issue_line(bufnr, issue)
+  if not line then
+    for _, query in ipairs(panel.queries) do
+      if vim.tbl_contains(query.issues, issue) then
+        query.is_folded = false
+      end
+    end
+    render_content(bufnr)
+    line = issue_line(bufnr, issue)
+  end
+  local win = get_panel_window(bufnr)
+  if line and win then
+    vim.api.nvim_win_set_cursor(win, { line, 0 })
+  end
+end
+
+-- returns the issue that the cursor of the panel in BUFNR is on
+function M.get_current_issue(bufnr)
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  local panel = M.panels[bufnr]
+  if not panel then
+    return
+  end
+  local win = get_panel_window(bufnr)
+  local line = win and vim.api.nvim_win_get_cursor(win)[1] or vim.fn.line "."
+  local entry = panel.line_map[line]
+  if entry and entry.kind == "row" then
+    for _, issue in ipairs(panel.issues) do
+      if issue.paths[1] == entry.obj.columns then
+        return issue
+      end
+    end
+  end
+  while line >= (panel.content_start or 7) do
+    entry = panel.line_map[line]
+    if entry and entry.kind == "issue" then
+      return entry.obj
+    elseif entry and entry.kind == "query" then
+      return
+    end
+    line = line - 1
+  end
 end
 
 return M

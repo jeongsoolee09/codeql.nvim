@@ -15,16 +15,25 @@ local cache = {
   qlpacks = nil,
 }
 
+-- forgets the resolved databases, library paths, packs and RAM options
+function M.clear_cache()
+  cache.database_upgrades = {}
+  cache.library_paths = {}
+  cache.databases = {}
+  cache.ram = nil
+  cache.qlpacks = nil
+end
+
 --- Apply mappings to a buffer
 function M.apply_mappings()
   local mappings = require "codeql.mappings"
   local conf = config.values
   for action, value in pairs(conf.mappings) do
     if
-        not M.is_blank(value)
-        and not M.is_blank(action)
-        and not M.is_blank(value.lhs)
-        and not M.is_blank(mappings[action])
+      not M.is_blank(value)
+      and not M.is_blank(action)
+      and not M.is_blank(value.lhs)
+      and not M.is_blank(mappings[action])
     then
       if M.is_blank(value.desc) then
         value.desc = ""
@@ -627,21 +636,58 @@ function M.open_from_vcs(bufnr, path, opts)
 end
 
 function M.jump_to_line(opts)
-  pcall(vim.api.nvim_win_set_cursor, opts.target_winid, { opts.line, 0 })
+  local col = 0
+  if opts.startColumn and opts.startLine == opts.line then
+    col = math.max(opts.startColumn - 1, 0)
+  end
+  if not pcall(vim.api.nvim_win_set_cursor, opts.target_winid, { opts.line, col }) then
+    pcall(vim.api.nvim_win_set_cursor, opts.target_winid, { opts.line, 0 })
+  end
   vim.cmd "norm! zz"
   if opts.stay_in_panel then
     vim.fn.win_gotoid(opts.panel_winid)
   end
 end
 
+local pulse_timer
+
 function M.highlight_range(bufnr, opts)
+  local style = config.values.panel and config.values.panel.highlight_visited
+  if style == nil then
+    style = "range"
+  end
   vim.api.nvim_buf_clear_namespace(bufnr, opts.range_ns, 0, -1)
+  if not style or not opts.startLine or opts.startLine < 1 then
+    return
+  end
+  local hlgroup = style == "pulse" and "CodeqlPulse" or "CodeqlRange"
+  if style == "pulse" then
+    local uv = vim.uv or vim.loop
+    if pulse_timer then
+      pulse_timer:stop()
+      pulse_timer:close()
+    end
+    pulse_timer = uv.new_timer()
+    pulse_timer:start(
+      config.values.panel.pulse_duration or 600,
+      0,
+      vim.schedule_wrap(function()
+        if pulse_timer then
+          pulse_timer:close()
+          pulse_timer = nil
+        end
+        if vim.api.nvim_buf_is_valid(bufnr) then
+          vim.api.nvim_buf_clear_namespace(bufnr, opts.range_ns, 0, -1)
+        end
+      end)
+    )
+  end
   if opts.startLine == opts.endLine then
     pcall(
       vim.api.nvim_buf_add_highlight,
       bufnr,
       opts.range_ns,
-      "CodeqlRange",
+      hlgroup,
       opts.startLine - 1,
       opts.startColumn - 1,
       opts.endColumn - 1
@@ -651,15 +697,15 @@ function M.highlight_range(bufnr, opts)
       local hl_startColumn, hl_endColumn
       if i == opts.startLine then
         hl_startColumn = opts.startColumn - 1
-        hl_endColumn = #vim.api.nvim_buf_get_lines(bufnr, i - 1, i, false)[1]
+        hl_endColumn = #(vim.api.nvim_buf_get_lines(bufnr, i - 1, i, false)[1] or "")
       elseif i < opts.endLine and i > opts.startLine then
         hl_startColumn = 0
-        hl_endColumn = #vim.api.nvim_buf_get_lines(bufnr, i - 1, i, false)[1]
+        hl_endColumn = #(vim.api.nvim_buf_get_lines(bufnr, i - 1, i, false)[1] or "")
       elseif i == opts.endLine then
         hl_startColumn = 0
         hl_endColumn = opts.endColumn - 1
       end
-      pcall(vim.api.nvim_buf_add_highlight, bufnr, opts.range_ns, "CodeqlRange", i - 1, hl_startColumn, hl_endColumn)
+      pcall(vim.api.nvim_buf_add_highlight, bufnr, opts.range_ns, hlgroup, i - 1, hl_startColumn, hl_endColumn)
     end
   end
 end
@@ -693,6 +739,7 @@ function M.set_source_buffer_options(bufnr)
   local fname = vim.split(bufname, "://")[2]
   require("codeql").run_templated_query("localDefinitions", fname)
   require("codeql").run_templated_query("localReferences", fname)
+  require("codeql.diagnostics").apply(bufnr)
 end
 
 return M

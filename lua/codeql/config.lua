@@ -23,6 +23,26 @@ function M.setup(opts)
     results = {
       max_paths = 4,
       max_path_depth = nil,
+      -- rows of raw results shown per page
+      page_size = 200,
+      -- problem and path-problem alerts shown per page
+      sarif_page_size = 100,
+      -- number of decoded result pages kept in memory
+      page_cache_size = 50,
+      -- show the results of the current page as diagnostics in source buffers
+      diagnostics = false,
+    },
+    -- write an evaluator log for each query run, used by `:QL history performance`
+    evaluator_log = true,
+    performance = {
+      -- predicates shown in a performance summary
+      max_predicates = 300,
+    },
+    database_history = {
+      -- where the databases used in each project are remembered, false to disable
+      file = vim.fn.stdpath "state" .. "/codeql/database-history.json",
+      -- register the last database of the project when running a query without one
+      register_last = true,
     },
     panel = {
       width = 50,
@@ -32,6 +52,11 @@ function M.setup(opts)
       group_by = "sink",
       context_lines = 5,
       alignment = "left",
+      -- how to highlight a visited result location: "range" keeps it
+      -- highlighted, "pulse" flashes it briefly, false doesn't highlight it
+      highlight_visited = "range",
+      -- how long a "pulse" lasts, in milliseconds
+      pulse_duration = 600,
     },
     mappings = {
       run_query = { modes = { "n" }, lhs = "<space>qr", desc = "run query" },

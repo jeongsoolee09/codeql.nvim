@@ -52,7 +52,7 @@ function M.list_databases()
     :find()
 end
 
-function M.set_database(dbpath)
+function M.set_database(dbpath, cb)
   local conf = config.values
   conf.ram_opts = util.resolve_ram()
   dbpath = vim.fn.fnamemodify(vim.trim(dbpath), ":p")
@@ -84,13 +84,14 @@ function M.set_database(dbpath)
       return
     end
     metadata.path = database
+    require("codeql.dbhistory").add(database, metadata.languages and metadata.languages[1])
 
     if not util.is_blank(config.database) then
       queryserver.unregister_database(function()
-        queryserver.register_database(metadata)
+        queryserver.register_database(metadata, cb)
       end)
     else
-      queryserver.register_database(metadata)
+      queryserver.register_database(metadata, cb)
     end
   end
 end
@@ -169,6 +170,18 @@ function M.get_eval_position()
   end
 end
 
+-- quick evaluates the selection or the predicate at the cursor, only counting its results
+function M.quick_evaluate_count()
+  local mode = vim.fn.mode()
+  local position
+  if mode == "v" or mode == "V" or mode == "\22" then
+    position = util.get_current_position()
+  else
+    position = M.get_eval_position() or util.get_current_position()
+  end
+  M.query(true, position, { count_only = true })
+end
+
 function M.smart_quick_evaluate()
   local position = M.get_eval_position()
   if position then
@@ -186,9 +199,23 @@ function M.run_query()
   M.query(false, util.get_current_position())
 end
 
-function M.query(quick_eval, position)
+function M.query(quick_eval, position, extra)
   local db = config.database
   if not db or not db.path then
+    local conf = config.values.database_history
+    local last = conf and conf.register_last and require("codeql.dbhistory").last()
+    if last then
+      util.message("Registering " .. last .. ", the last database of this project")
+      local bufnr = vim.api.nvim_get_current_buf()
+      M.set_database(last, function()
+        if vim.api.nvim_buf_is_valid(bufnr) then
+          vim.api.nvim_buf_call(bufnr, function()
+            M.query(quick_eval, position, extra)
+          end)
+        end
+      end)
+      return
+    end
     util.err_message "Missing database. Use `:QL db set` command"
     return
   end
@@ -214,9 +241,45 @@ function M.query(quick_eval, position)
     metadata = util.query_info(queryPath),
     libraryPath = libPaths.libraryPath,
     dbschemePath = libPaths.dbscheme,
+    count_only = extra and extra.count_only,
   }
 
   queryserver.run_query(opts)
+end
+
+-- formats the lines FIRST to LAST of the current buffer, all of them by default
+function M.format(first, last)
+  local bufnr = vim.api.nvim_get_current_buf()
+  first = first or 1
+  last = last or vim.api.nvim_buf_line_count(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, first - 1, last, false)
+  local result = vim
+    .system({ "codeql", "query", "format", "--no-syntax-errors", "--", "-" }, { stdin = table.concat(lines, "\n") .. "\n" })
+    :wait()
+  if result.code ~= 0 then
+    util.err_message("codeql query format failed: " .. (result.stderr or ""))
+    return
+  end
+  local formatted = vim.split(result.stdout, "\n", { plain = true })
+  if formatted[#formatted] == "" then
+    table.remove(formatted)
+  end
+  if not vim.deep_equal(formatted, lines) then
+    local view = vim.fn.winsaveview()
+    vim.api.nvim_buf_set_lines(bufnr, first - 1, last, false, formatted)
+    vim.fn.winrestview(view)
+  end
+end
+
+-- forgets the cached metadata, definitions and pages of results
+function M.clear_cache()
+  util.clear_cache()
+  require("codeql.results").clear_cache()
+  local ok, defs = pcall(require, "codeql.defs")
+  if ok and defs.clear_cache then
+    defs.clear_cache()
+  end
+  util.message "Cleared the CodeQL caches"
 end
 
 local templated_queries = {
@@ -352,6 +415,8 @@ function M.setup(opts)
     -- highlight groups
     vim.cmd [[highlight default link CodeqlAstFocus CursorLine]]
     vim.cmd [[highlight default link CodeqlRange Error]]
+    vim.cmd [[highlight default link CodeqlPulse IncSearch]]
+    require("codeql.diagnostics").setup()
 
     -- deprecated commands
     vim.cmd [[command! -nargs=1 -complete=file SetDatabase lua require'codeql'.deprecated("SetDatabase");require'codeql'.set_database(<f-args>)]]
@@ -369,8 +434,9 @@ function M.setup(opts)
     vim.cmd [[command! CopyPermalink lua require'codeql'.deprecated("CopyPermalink");require'codeql'.copy_permalink()]]
     -- new QL command
     vim.api.nvim_create_user_command("QL", function(copts)
+      M.command_range = copts.range > 0 and { copts.line1, copts.line2 } or nil
       require("codeql").command(unpack(copts.fargs))
-    end, { complete = require("codeql").command_complete, nargs = "*" })
+    end, { complete = require("codeql").command_complete, nargs = "*", range = true })
     -- autocommands
     vim.cmd [[augroup codeql]]
     vim.cmd [[au!]]
@@ -385,6 +451,11 @@ function M.setup(opts)
     -- mappings
     vim.cmd [[nnoremap <Plug>(CodeQLGoToDefinition) <cmd>lua require'codeql.defs'.find_at_cursor('definitions')<CR>]]
     vim.cmd [[nnoremap <Plug>(CodeQLFindReferences) <cmd>lua require'codeql.defs'.find_at_cursor('references')<CR>]]
+    vim.cmd [[nnoremap <Plug>(CodeQLNextAlert) <cmd>lua require'codeql.alerts'.next_alert()<CR>]]
+    vim.cmd [[nnoremap <Plug>(CodeQLPrevAlert) <cmd>lua require'codeql.alerts'.prev_alert()<CR>]]
+    vim.cmd [[nnoremap <Plug>(CodeQLNextAlertLocation) <cmd>lua require'codeql.alerts'.next_location()<CR>]]
+    vim.cmd [[nnoremap <Plug>(CodeQLPrevAlertLocation) <cmd>lua require'codeql.alerts'.prev_location()<CR>]]
+    vim.cmd [[nnoremap <Plug>(CodeQLGoToLocation) <cmd>lua require'codeql.alerts'.pick_location()<CR>]]
   end
 end
 
@@ -427,6 +498,36 @@ local commands = {
         M.list_databases()
       end,
     },
+    history = {
+      description = "Pick a database used before, this project's first",
+      handler = function()
+        require("codeql.dbhistory").pick()
+      end,
+    },
+    forget = {
+      description = "Remove a database from the database history",
+      handler = function()
+        require("codeql.dbhistory").remove()
+      end,
+    },
+    ["copy-path"] = {
+      description = "Copy the path of the current database",
+      handler = function()
+        require("codeql.dbhistory").copy_path()
+      end,
+    },
+    open = {
+      description = "Open the directory of the current database",
+      handler = function()
+        require("codeql.dbhistory").open()
+      end,
+    },
+    unlock = {
+      description = "Delete the lock files left in a database by a crashed query server",
+      handler = function(path)
+        require("codeql.dbhistory").delete_lock(path)
+      end,
+    },
   },
   query = {
     run = {
@@ -447,6 +548,23 @@ local commands = {
         M.smart_quick_evaluate()
       end,
     },
+    count = {
+      description = "Count the results of the current predicate or selection",
+      handler = function()
+        M.quick_evaluate_count()
+      end,
+    },
+    format = {
+      description = "Format the query, or the lines of the range",
+      handler = function()
+        local range = M.command_range
+        if range then
+          M.format(range[1], range[2])
+        else
+          M.format()
+        end
+      end,
+    },
   },
   server = {
     stop = {
@@ -455,12 +573,124 @@ local commands = {
         require("codeql.queryserver").stop_server()
       end,
     },
+    ["clear-cache"] = {
+      description = "Forget the cached metadata and pages of results",
+      handler = function()
+        M.clear_cache()
+      end,
+    },
   },
   history = {
     list = {
       description = "View the CodeQL query history",
       handler = function()
         require("codeql.history").menu()
+      end,
+    },
+    compare = {
+      description = "Compare the results of two query runs",
+      handler = function()
+        require("codeql.history").compare()
+      end,
+    },
+    performance = {
+      description = "Show where the time of a query run went",
+      handler = function()
+        require("codeql.performance").summary()
+      end,
+    },
+    ["performance-compare"] = {
+      description = "Compare where the time of two query runs went",
+      handler = function()
+        require("codeql.performance").compare()
+      end,
+    },
+  },
+  results = {
+    next = {
+      description = "Show the next page of results",
+      handler = function()
+        require("codeql.results").next_page()
+      end,
+    },
+    prev = {
+      description = "Show the previous page of results",
+      handler = function()
+        require("codeql.results").prev_page()
+      end,
+    },
+    first = {
+      description = "Show the first page of results",
+      handler = function()
+        require("codeql.results").first_page()
+      end,
+    },
+    last = {
+      description = "Show the last page of results",
+      handler = function()
+        require("codeql.results").last_page()
+      end,
+    },
+    page = {
+      description = "Show a page of results",
+      handler = function(page)
+        require("codeql.results").goto_page(page)
+      end,
+    },
+    sort = {
+      description = "Sort the results by a column",
+      handler = function(column, direction)
+        require("codeql.results").sort(column, direction)
+      end,
+    },
+    set = {
+      description = "Choose the result set to show",
+      handler = function(name)
+        require("codeql.results").choose_result_set(name)
+      end,
+    },
+    diagnostics = {
+      description = "Toggle diagnostics for the results",
+      handler = function()
+        require("codeql.diagnostics").toggle()
+      end,
+    },
+    locations = {
+      description = "Go to one of the locations of the current page",
+      handler = function()
+        require("codeql.alerts").pick_location()
+      end,
+    },
+  },
+  alert = {
+    next = {
+      description = "Go to the next alert",
+      handler = function()
+        require("codeql.alerts").next_alert()
+      end,
+    },
+    prev = {
+      description = "Go to the previous alert",
+      handler = function()
+        require("codeql.alerts").prev_alert()
+      end,
+    },
+    ["next-location"] = {
+      description = "Go to the next location of the alert",
+      handler = function()
+        require("codeql.alerts").next_location()
+      end,
+    },
+    ["prev-location"] = {
+      description = "Go to the previous location of the alert",
+      handler = function()
+        require("codeql.alerts").prev_location()
+      end,
+    },
+    ["copy-location"] = {
+      description = "Copy the location of the alert as FILE:LINE:COLUMN",
+      handler = function()
+        require("codeql.alerts").copy_location()
       end,
     },
   },

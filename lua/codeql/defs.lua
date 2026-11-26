@@ -8,6 +8,13 @@ M.cache = {
   references = {},
 }
 
+function M.clear_cache()
+  M.cache = {
+    definitions = {},
+    references = {},
+  }
+end
+
 local function add_to_cache(kind, fname, lnum, range, location)
   local key = string.format("%s::%d", fname, lnum)
   local entry = M.cache[kind][key]

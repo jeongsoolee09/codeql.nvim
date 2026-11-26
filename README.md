@@ -6,9 +6,13 @@ Neovim plugin to help writing and testing CodeQL queries.
 
 - Syntax highlighting for the CodeQL query language
 - Query execution
-- Quick query evaluation
-- Query history
-- Result browser
+- Quick query evaluation, and counting the results of a predicate
+- Query history, comparing the results of two runs
+- Performance summaries of query runs, from their evaluator logs
+- Result browser, paginated and sortable, with results as diagnostics
+- Alert and location navigation from source buffers
+- Database history per project
+- Query formatting
 - Source archive grepper
 - Source archive explorer
 - SARIF viewer
@@ -127,6 +131,16 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - additional_packs: List of CodeQL qlpacks to use
 - max_ram: Max RAM memory to be used by CodeQL
 - job_timeout: Timeout for running sync jobs (default: 15000)
+- results.page_size: Rows of raw results shown per page (default: 200)
+- results.sarif_page_size: Alerts of problem and path-problem queries shown per page (default: 100)
+- results.page_cache_size: Pages of decoded results kept in memory (default: 50)
+- results.diagnostics: Show the results of the current page as diagnostics (default: false)
+- evaluator_log: Write an evaluator log for each query run, for `QL history performance` (default: true)
+- performance.max_predicates: Predicates shown in a performance summary (default: 300)
+- database_history.file: Where the databases of each project are remembered, `false` to disable
+- database_history.register_last: Register the last database of the project when running a query without one (default: true)
+- panel.highlight_visited: How to highlight a visited location: `"range"`, `"pulse"` or `false` (default: `"range"`)
+- panel.pulse_duration: How long a `"pulse"` lasts in milliseconds (default: 600)
 
 eg:
 
@@ -135,6 +149,8 @@ require("codeql").setup {
   results = {
     max_paths = 10,
     max_path_depth = nil,
+    page_size = 200,
+    diagnostics = true,
   },
   panel = {
     width = 50,
@@ -143,6 +159,7 @@ require("codeql").setup {
     show_filename = true,
     long_filename = false,
     context_lines = 3,
+    highlight_visited = "pulse",
   },
   max_ram = 32000,
   job_timeout = 15000,
@@ -166,11 +183,31 @@ require("codeql").setup {
 - `QL database set <path to db>`: Required before running any query.
 - `QL database unset`: Unregister current database.
 - `QL database browse`: Shows source archive tree explorer
-- `QL query run`: Runs the query on the current buffer. Requires a DB to be set first.
-- `QL query eval`: Quick evals the predicate or selection under cursor. Requires a DB to be set first.
+- `QL database history`: Picks a database used before, the ones of the current project first.
+- `QL database forget`: Removes a database from the database history.
+- `QL database copy-path`: Copies the path of the current database.
+- `QL database open`: Opens the directory of the current database.
+- `QL database unlock [path]`: Deletes the lock files a crashed query server left in the current database, or in the one at `path`.
+- `QL query run`: Runs the query on the current buffer. Without a database, the last database of the project is registered first.
+- `QL query eval`: Quick evals the predicate or selection under cursor.
+- `QL query count`: Counts the results of the predicate or selection under cursor, without decoding them.
+- `QL query format`: Formats the query with `codeql query format`. With a range, e.g. `:'<,'>QL query format`, formats those lines only.
 - `QL query cancel`: Cancels current query.
 - `QL history list`: Shows a menu to render results of previous queries (on the same nvim session).
+- `QL history compare`: Compares the results of two runs on the same database, showing the results only in one of them.
+- `QL history performance`: Shows the predicates a query run spent the most time on, with their tuple counts. `<CR>` goes to a predicate, `r` shows its RA.
+- `QL history performance-compare`: Compares the predicate timings of two query runs.
+- `QL results next|prev|first|last`: Shows another page of results.
+- `QL results page [n]`: Shows the page `n` of results.
+- `QL results sort [column] [asc|desc]`: Sorts raw results by a column, 0-based.
+- `QL results set [name]`: Chooses the result set of raw results to show.
+- `QL results diagnostics`: Toggles diagnostics for the results of the current page.
+- `QL results locations`: Picks one of the locations of the current page to go to.
+- `QL alert next|prev`: Goes to the next or previous alert, from any window.
+- `QL alert next-location|prev-location`: Goes to the next or previous location of the current alert.
+- `QL alert copy-location`: Copies the current location as `file:line:column`.
 - `QL server stop`: Stops the query server associated with the query buffer. A new one will be started upon query evaluation.
+- `QL server clear-cache`: Forgets the cached metadata, definitions and pages of results.
 - `QL ast print`: On a `ql:/` buffer, prints the AST of the current file.
 - `QL sarif load <path to SARIF file>`: Loads the issues of a SARIF file. To browse the results, use `QL db set` before.
 - `QL sarif permalink`: Copies a permalink to the current line of a SARIF file.
@@ -185,6 +222,9 @@ require("codeql").setup {
 - `<leader>qe`: Quick evaluate the selected predicate.
 - `<leader>qp`: Quick evaluate the enclosing predicate.
 - `<Plug>(CodeQLGrepSource)`: shows a telescope menu to grep the source archive
+- `<Plug>(CodeQLNextAlert)`, `<Plug>(CodeQLPrevAlert)`: go to the next or previous alert
+- `<Plug>(CodeQLNextAlertLocation)`, `<Plug>(CodeQLPrevAlertLocation)`: go to the next or previous location of the alert
+- `<Plug>(CodeQLGoToLocation)`: pick one of the locations of the current page to go to
 
 ## Result Browser
 
@@ -197,11 +237,21 @@ After running a query or quick evaluating a predicate, results will be rendered 
 - `P`: change to previous path
 - `f`: filter issues by issue label
 - `F`: filter issues
-- `c`: clear filter
-- `t`: open all folds
-- `T`: closes all folds
+- `s`: show only the shortest paths
+- `x`: clear filter
+- `O`: open all folds
+- `C`: closes all folds
+- `m`: toggle between tree and table mode
 - `q`: closes result panel
-- `s`: show context snippet
+- `K`: show context snippet
+- `>` / `<`: next / previous page of results
+- `gp`: go to a page of results
+- `S`: sort the results by a column
+- `R`: choose the result set
+- `D`: toggle diagnostics for the results
+- `]a` / `[a`: next / previous alert
+- `]l` / `[l`: next / previous location of the alert
+- `gl`: pick a location of the current page to go to
 
 ## Language Server Protocol
 

@@ -1,115 +1,188 @@
+-- A persistent `codeql execute cli-server` process.
+--
+-- The server reads one command at a time: a JSON array of arguments followed
+-- by a NUL byte, and answers with the command's stdout followed by a NUL byte.
+-- When a command fails the server prints the error to stderr and exits, so
+-- requests are queued and sent one at a time, and the server is restarted
+-- for the next request after it exits.
+
 local M = {}
 
 M.client = nil
 
+-- requests waiting for the server, each one is { args, callback }
+local queue = {}
+
+local function notify_error(msg)
+  vim.schedule(function()
+    require("codeql.util").err_message(msg)
+  end)
+end
+
 local function start()
-  local util = require "codeql.util"
-  util.message "Starting CodeQL CLI Server"
+  local uv = vim.uv or vim.loop
+  local stdin = uv.new_pipe(false)
+  local stdout = uv.new_pipe(false)
+  local stderr = uv.new_pipe(false)
 
-  --local cmd = "codeql"
-  --local cmd_args = { "execute", "cli-server", "--logdir", "/tmp/codeql_queryserver" }
-  local cmd = "sh"
-  local cmd_args = { "-c", "codeql execute cli-server --logdir /tmp/codeql_queryserver" }
+  local server = {
+    -- the request being answered, { args, callback }
+    current = nil,
+    stdout = {},
+    stderr = {},
+  }
 
-  if not (vim.fn.executable(cmd) == 1) then
-    require("codeql.util").err_message(string.format("The given command %q is not executable.", cmd))
+  local function finish(result, err)
+    local current = server.current
+    server.current = nil
+    server.stdout = {}
+    server.stderr = {}
+    if current and current.callback then
+      vim.schedule(function()
+        current.callback(result, err)
+      end)
+    end
   end
-
-  local stdin = vim.loop.new_pipe(false)
-  local stdout = vim.loop.new_pipe(false)
-  local stderr = vim.loop.new_pipe(false)
 
   local handle, pid
-  do
-    local function onexit(_, _)
-      stdin:close()
-      stdout:close()
-      stderr:close()
+  handle, pid = uv.spawn("codeql", {
+    args = { "execute", "cli-server", "--logdir", vim.fn.stdpath "cache" .. "/codeql_cliserver" },
+    stdio = { stdin, stdout, stderr },
+  }, function(code, signal)
+    -- read whatever the server printed before exiting
+    local err = vim.trim(table.concat(server.stderr))
+    for _, pipe in ipairs { stdin, stdout, stderr } do
+      if not pipe:is_closing() then
+        pipe:close()
+      end
+    end
+    if not handle:is_closing() then
       handle:close()
     end
-
-    local spawn_params = {
-      args = cmd_args,
-      stdio = { stdin, stdout, stderr },
-    }
-    handle, pid = vim.loop.spawn(cmd, spawn_params, onexit)
-  end
-
-  local callback
-  local stdoutBuffers = {}
-
-  local function request(c, cb)
-    callback = cb
-    if handle:is_closing() then
-      return false
+    server.exited = true
+    if M.client == server then
+      M.client = nil
     end
-    vim.schedule(function()
-      local encoded = assert(vim.fn.json_encode(c))
-      stdin:write(encoded)
-      stdin:write(string.char(0))
-    end)
-    return true
-  end
-
-  stderr:read_start(function(err, data)
-    assert(not err, err)
-    vim.schedule(function()
-      if data then
-        require("codeql.util").err_message("cliserver error: " .. data)
+    if server.current then
+      local args = table.concat(server.current.args, " ")
+      if err == "" then
+        err = string.format("CodeQL CLI server exited (code %s, signal %s)", code, signal)
       end
-    end)
+      if not server.current.callback then
+        notify_error(string.format("codeql %s failed: %s", args, err))
+      end
+      finish(nil, err)
+    end
+    -- the next queued request restarts the server
+    vim.schedule(M.process_queue)
   end)
 
-  stdout:read_start(function(err, data)
-    assert(not err, err)
-    if data and #data > 0 and string.byte(data, #data, #data) == 0 then
-      table.insert(stdoutBuffers, string.sub(data, 1, #data - 1))
-      callback(vim.trim(table.concat(stdoutBuffers)))
-      stdoutBuffers = {}
-    elseif data then
-      table.insert(stdoutBuffers, data)
+  if not handle then
+    for _, pipe in ipairs { stdin, stdout, stderr } do
+      pipe:close()
+    end
+    notify_error("Could not start the CodeQL CLI server: " .. tostring(pid))
+    return nil
+  end
+
+  server.handle = handle
+  server.pid = pid
+  server.stdin = stdin
+
+  stderr:read_start(function(_, data)
+    if data and server.current then
+      table.insert(server.stderr, data)
     end
   end)
 
-  return {
-    handle = handle,
-    pid = pid,
-    request = request,
-  }
+  stdout:read_start(function(_, data)
+    if not data then
+      return
+    end
+    -- a response ends with a NUL byte
+    local nul = string.find(data, "\0", 1, true)
+    if not nul then
+      table.insert(server.stdout, data)
+      return
+    end
+    table.insert(server.stdout, string.sub(data, 1, nul - 1))
+    finish(vim.trim(table.concat(server.stdout)))
+    vim.schedule(M.process_queue)
+  end)
+
+  return server
 end
 
-function M.runAsync(cmd, callback)
+-- sends the next queued request when the server is idle
+function M.process_queue()
+  if #queue == 0 then
+    return
+  end
+  if M.client and (M.client.current or M.client.exited) then
+    return
+  end
   if not M.client then
     M.client = start()
+    if not M.client then
+      -- fail everything waiting, the server can't be started
+      local waiting = queue
+      queue = {}
+      for _, request in ipairs(waiting) do
+        if request.callback then
+          request.callback(nil, "Could not start the CodeQL CLI server")
+        end
+      end
+      return
+    end
   end
-  M.client.request(cmd, callback)
+  local request = table.remove(queue, 1)
+  M.client.current = request
+  M.client.stdin:write(vim.json.encode(request.args) .. "\0")
 end
 
-function M.runSync(cmd)
+-- runs codeql ARGS in the server, CALLBACK is called with the command's
+-- output, or with nil and the error message when the command failed
+function M.runAsync(args, callback)
+  table.insert(queue, { args = args, callback = callback })
+  M.process_queue()
+end
+
+function M.runSync(args)
   local util = require "codeql.util"
-  local timeout = require("codeql.config").values.job_timeout
-  local done = false
-  local result
-  M.runAsync(cmd, function(res)
-    result = res
-    done = true
+  local timeout = require("codeql.config").values.job_timeout or 15000
+  local done, result, err = false, nil, nil
+  M.runAsync(args, function(res, e)
+    result, err, done = res, e, true
   end)
-  local wait_result = vim.wait(timeout, function()
-    vim.cmd [[redraw!]]
+  local ok = vim.wait(timeout, function()
     return done
-  end, 200)
-  if not wait_result then
-    util.message(string.format("'%s' was unable to complete in %s ms", table.concat(cmd, " "), timeout))
+  end, 50)
+  if not ok then
+    util.err_message(string.format("'codeql %s' was unable to complete in %s ms", table.concat(args, " "), timeout))
     return nil
-  else
-    return result
   end
+  if err then
+    util.err_message(string.format("codeql %s failed: %s", table.concat(args, " "), err))
+  end
+  return result
+end
+
+-- returns whether the server is answering a request, or has some waiting
+function M.is_busy()
+  return #queue > 0 or (M.client ~= nil and M.client.current ~= nil)
 end
 
 function M.shutdownServer()
-  M.runAsync({ "shutdown" }, function(_)
-    print "Shutting down"
-  end)
+  local client = M.client
+  queue = {}
+  if client and not client.exited then
+    if client.current then
+      client.handle:kill "sigterm"
+    else
+      client.stdin:write(vim.json.encode { "shutdown" } .. "\0")
+    end
+  end
+  M.client = nil
 end
 
 return M
