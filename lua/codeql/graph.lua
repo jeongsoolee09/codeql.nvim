@@ -503,10 +503,134 @@ function M.layout(successors)
   return rows
 end
 
+-- returns the rows of the diagram of the nodes of a graph that are VISIBLE,
+-- all of them when nil, see `M.layout`, given the lists of SUCCESSORS and
+-- PREDECESSORS of all its nodes.  Also returns the { row, lane } place of
+-- each node drawn, the successors edges point back up to by node, and the
+-- roots, the nodes no edge leads down the diagram to, from top to bottom.
+local function arrange(successors, predecessors, visible)
+  -- the layout is of the visible nodes only, numbered from 1
+  local ids, index, shown = {}, {}, {}
+  for id = 1, #successors do
+    if not visible or visible[id] then
+      table.insert(ids, id)
+      index[id] = #ids
+    end
+  end
+  for i, id in ipairs(ids) do
+    shown[i] = {}
+    for _, successor in ipairs(successors[id]) do
+      if index[successor] then
+        table.insert(shown[i], index[successor])
+      end
+    end
+  end
+  local rows = M.layout(shown)
+  local places, back, roots = {}, {}, {}
+  for r, row in ipairs(rows) do
+    for _, node in ipairs(row.nodes) do
+      node.id = ids[node.id]
+      node.back = vim.tbl_map(function(other)
+        return ids[other]
+      end, node.back)
+      places[node.id] = { row = r, lane = node.lane }
+      back[node.id] = node.back
+    end
+  end
+  for _, row in ipairs(rows) do
+    for _, node in ipairs(row.nodes) do
+      local below = false
+      for _, predecessor in ipairs(predecessors[node.id]) do
+        below = below or (places[predecessor] ~= nil and places[predecessor].row < places[node.id].row)
+      end
+      if not below then
+        table.insert(roots, node.id)
+      end
+    end
+  end
+  return rows, places, back, roots
+end
+
+-- returns the set of the nodes of a graph that aren't folded away, given the
+-- lists of SUCCESSORS and PREDECESSORS of its nodes and the set of FOLDED
+-- nodes: those reached from the nodes without predecessors, or from the ones
+-- on cycles no such node leads to, without going through a folded node.  In
+-- a tree, the nodes that aren't are the subtrees of the folded nodes.
+function M.visible(successors, predecessors, folded)
+  local function walk(starts, seen, stop)
+    local stack = {}
+    for _, id in ipairs(starts) do
+      seen[id] = true
+      table.insert(stack, id)
+    end
+    while #stack > 0 do
+      local id = table.remove(stack)
+      if not (stop and stop[id]) then
+        for _, successor in ipairs(successors[id]) do
+          if not seen[successor] then
+            seen[successor] = true
+            table.insert(stack, successor)
+          end
+        end
+      end
+    end
+  end
+  local starts, reached = {}, {}
+  for id = 1, #successors do
+    if #vim.tbl_filter(function(predecessor)
+      return predecessor ~= id
+    end, predecessors[id]) == 0 then
+      table.insert(starts, id)
+    end
+  end
+  walk(starts, reached)
+  -- the cycles no node without predecessors leads to, by node
+  for id = 1, #successors do
+    if not reached[id] then
+      table.insert(starts, id)
+      walk({ id }, reached)
+    end
+  end
+  local visible = {}
+  walk(starts, visible, folded)
+  return visible
+end
+
+-- returns the graph of `M.graph` with the nodes the FOLDED ones lead to
+-- folded away, see `M.visible`: its diagram is of the `visible` nodes, and
+-- `hidden` tells how many nodes each visible folded node hides.  The
+-- successors and predecessors of nodes stay all of them.
+function M.collapse(graph, folded)
+  if not next(folded) then
+    return graph
+  end
+  local view = vim.tbl_extend("force", {}, graph)
+  local visible = M.visible(graph.successors, graph.predecessors, folded)
+  view.visible, view.hidden = visible, {}
+  view.rows, view.places, view.back, view.roots = arrange(graph.successors, graph.predecessors, visible)
+  for id in pairs(folded) do
+    if visible[id] then
+      local seen, stack, count = {}, { id }, 0
+      while #stack > 0 do
+        for _, successor in ipairs(graph.successors[table.remove(stack)]) do
+          if not (seen[successor] or visible[successor]) then
+            seen[successor], count = true, count + 1
+            table.insert(stack, successor)
+          end
+        end
+      end
+      if count > 0 then
+        view.hidden[id] = count
+      end
+    end
+  end
+  return view
+end
+
 -- returns the diagram of the dot source TEXT, or nil when its nodes aren't
 -- numbered from 0.  Its places are the { row, lane } of each node, by node,
 -- and its roots the nodes no edge leads down the diagram to, from top to
--- bottom.
+-- bottom.  No node is folded away, see `M.collapse`.
 function M.graph(text)
   local labels = M.dot_labels(text)
   if not labels then
@@ -528,25 +652,7 @@ function M.graph(text)
       end
     end
   end
-  local rows = M.layout(successors)
-  local places, back, roots = {}, {}, {}
-  for r, row in ipairs(rows) do
-    for _, node in ipairs(row.nodes) do
-      places[node.id] = { row = r, lane = node.lane }
-      back[node.id] = node.back
-    end
-  end
-  for _, row in ipairs(rows) do
-    for _, node in ipairs(row.nodes) do
-      local below = false
-      for _, predecessor in ipairs(predecessors[node.id]) do
-        below = below or places[predecessor].row < places[node.id].row
-      end
-      if not below then
-        table.insert(roots, node.id)
-      end
-    end
-  end
+  local rows, places, back, roots = arrange(successors, predecessors)
   -- graphs whose nodes have at most one predecessor, all reached from the
   -- nodes without any, are forests, like ASTs: they can be drawn as trees
   local tree_roots, reached = {}, 0
@@ -585,6 +691,7 @@ function M.graph(text)
     back = back,
     roots = roots,
     tree_roots = tree_roots,
+    hidden = {},
   }
 end
 
@@ -966,22 +1073,56 @@ local function nearest_label(_, _, column, spans)
   return best
 end
 
--- unfolds the subtrees node ID is in, see `actions.fold`
+-- returns whether node ID of the diagram of STATE is shown, not folded away
+local function shown(state, id)
+  return not state.graph.visible or state.graph.visible[id] == true
+end
+
+-- returns node ID, or when it is folded away the nearest node shown above
+-- it, which is a folded node, see `M.visible`
+local function nearest_shown(state, id)
+  local seen, queue = { [id] = true }, { id }
+  while not shown(state, id) and #queue > 0 do
+    for _, predecessor in ipairs(state.graph.predecessors[table.remove(queue, 1)]) do
+      if not seen[predecessor] then
+        if shown(state, predecessor) then
+          return predecessor
+        end
+        seen[predecessor] = true
+        table.insert(queue, predecessor)
+      end
+    end
+  end
+  return id
+end
+
+-- folds the graph of STATE as `state.folded` says, see `M.collapse`
+local function collapse(state)
+  state.graph = M.collapse(state.full, state.folded)
+end
+
+-- unfolds the folded nodes node ID is hidden by, see `actions.fold`
 local function reveal(state, id)
-  local parent_id = state.graph.predecessors[id][1]
-  while parent_id do
-    state.folded[parent_id] = nil
-    parent_id = state.graph.predecessors[parent_id][1]
+  while not shown(state, id) do
+    local above = nearest_shown(state, id)
+    if not state.folded[above] then
+      return
+    end
+    state.folded[above] = nil
+    collapse(state)
   end
 end
 
 -- selects node ID of the diagram of STATE, reached after the nodes of TRAIL,
--- most recent first
+-- most recent first.  A node folded away is unfolded, like moving into a
+-- fold opens it in vim.
 local function select(state, id, trail)
   state.selected, state.trail = id, trail or {}
   if not state.cells[id] then
-    -- inside a folded subtree
     reveal(state, id)
+    if not shown(state, id) then
+      state.selected = nil
+    end
     return render(state)
   end
   local cell = state.cells[id]
@@ -1038,6 +1179,13 @@ local function render_text(state)
   end
   for i, row in ipairs(rows) do
     local line = "  " .. row.node .. string.rep(" ", widths[i] - #row.node) .. "  "
+    -- folded nodes are drawn as +
+    for _, node in ipairs(row.nodes) do
+      if state.graph.hidden[node.id] then
+        local column = state.cells[node.id].column
+        line = line:sub(1, column) .. "+" .. line:sub(column + 2)
+      end
+    end
     local label_width = #row.nodes > 1 and math.max(20, math.floor(60 / #row.nodes)) or 60
     state.spans[i] = {}
     for k, node in ipairs(row.nodes) do
@@ -1048,6 +1196,11 @@ local function render_text(state)
       local from = #line
       line = line .. (state.compact and M.short_label(label(state, node.id)) or label(state, node.id, label_width))
       state.labels[node.id] = { from = from, to = #line }
+      if state.graph.hidden[node.id] then
+        local count = string.format(" [+%d]", state.graph.hidden[node.id])
+        table.insert(marks, { i - 1, #line + 1, #line + #count, "CodeqlGraphNode" })
+        line = line .. count
+      end
       local tail = #line
       local loc = not state.compact and location(state, node.id)
       if loc then
@@ -1085,20 +1238,14 @@ end
 -- draws the forest of STATE from left to right, see `M.tree_layout`
 local function render_tree(state)
   local successors, texts = {}, {}
-  local function descendants(id)
-    local count = 0
-    for _, child in ipairs(state.graph.successors[id]) do
-      count = count + 1 + descendants(child)
-    end
-    return count
-  end
   for id = 1, #state.graph.labels do
     texts[id] = state.compact and M.short_label(label(state, id)) or label(state, id, 40)
-    successors[id] = state.graph.successors[id]
-    if state.folded[id] then
-      texts[id] = string.format("%s +%d", texts[id], descendants(id))
-      successors[id] = {}
+    if state.graph.hidden[id] then
+      texts[id] = string.format("%s [+%d]", texts[id], state.graph.hidden[id])
     end
+    successors[id] = vim.tbl_filter(function(successor)
+      return shown(state, successor)
+    end, state.graph.successors[id])
   end
   local lines, places = M.tree_layout(successors, state.graph.tree_roots, texts)
   state.spans, state.labels, state.cells, state.height = {}, {}, {}, #lines
@@ -1344,7 +1491,7 @@ layouts.down = {
   beside = beside_on_row,
   marker = true,
   keys = {},
-  help = "  j/k successor/predecessor   l/h beside   J/K root   t turn   <CR> visit   g<CR> pick   f format   q quit",
+  help = "  j/k successor/predecessor   l/h beside   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   f format   q quit",
 }
 
 layouts.right = {
@@ -1353,34 +1500,57 @@ layouts.right = {
   beside = beside_sibling,
   marker = false,
   keys = transposed,
-  folds = true,
-  help = "  l/h child/parent   j/k sibling   J/K root   za/zc/zo/zR/zM fold   t turn   <CR> visit   f format   q quit",
+  help = "  l/h child/parent   j/k sibling   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   f format   q quit",
 }
 
--- folds or unfolds subtrees of a tree drawn from left to right, as HOW says:
--- "close", "open" or "toggle" the one of the selected node, or "close_all" or
--- "open_all".  A folded node shows how many nodes it hides, and selecting a
--- node it hides unfolds it, so the selected node stays in sight.
+-- folds or unfolds the nodes below the selected node of a text diagram, as
+-- HOW says: "close", "open" or "toggle" the selected node, or "close_all" or
+-- "open_all".  A folded node hides the nodes that can only be reached
+-- through it, see `M.visible`: its subtree in a tree, while folding a branch
+-- of a CFG keeps the nodes after the branches join.  It is drawn as + and
+-- tells how many nodes it hides, and selecting a node it hides unfolds it,
+-- so the selected node stays in sight.
 function actions.fold(state, how)
-  if state.format ~= "text" or not layouts[state.direction].folds then
-    return warn "Only trees drawn from left to right fold"
+  if state.format ~= "text" then
+    return warn "Only text diagrams fold"
   end
   local id = state.selected
+  local folded = vim.deepcopy(state.folded)
   if how == "open_all" then
-    state.folded = {}
+    folded = {}
   elseif how == "close_all" then
     for other = 1, #state.graph.labels do
       if #state.graph.successors[other] > 0 then
-        state.folded[other] = true
+        folded[other] = true
       end
     end
-  elseif #state.graph.successors[id] == 0 then
-    return warn "This node has no children to fold"
   elseif how == "toggle" then
-    state.folded[id] = not state.folded[id] or nil
+    folded[id] = not folded[id] or nil
   else
-    state.folded[id] = how == "close" or nil
+    folded[id] = how == "close" or nil
   end
+  if
+    (how == "toggle" or how == "close")
+    and folded[id]
+    and not state.folded[id]
+    and not M.collapse(state.full, folded).hidden[id]
+  then
+    return warn(string.format("No nodes to fold below %s", label(state, id, 40)))
+  end
+  state.folded = folded
+  collapse(state)
+  -- the selection stays in sight, as if gone back to the node hiding it
+  state.selected = nearest_shown(state, id)
+  local trail = state.trail
+  for i, other in ipairs(trail) do
+    if other == state.selected then
+      trail = vim.list_slice(trail, i + 1)
+      break
+    end
+  end
+  state.trail = vim.tbl_filter(function(other)
+    return shown(state, other)
+  end, trail)
   render(state)
 end
 
@@ -1460,7 +1630,18 @@ end
 -- reads the dot file again and draws the graph
 function actions.refresh(state)
   local text = table.concat(vim.fn.readfile(state.dot_path), "\n")
-  state.graph = M.graph(text)
+  state.full = M.graph(text)
+  if state.full then
+    -- the nodes may be others now
+    for id in pairs(state.folded) do
+      if id > #state.full.labels then
+        state.folded[id] = nil
+      end
+    end
+    collapse(state)
+  else
+    state.graph = nil
+  end
   if state.nodes then
     state.nodes = M.match_nodes(text, state.nodes)
   end
@@ -1545,7 +1726,16 @@ local function set_keymaps(bufnr)
   map("t", function()
     M.act "turn"
   end, "graph: turn the diagram")
-  for lhs, how in pairs { za = "toggle", zc = "close", zo = "open", zR = "open_all", zM = "close_all" } do
+  local folds = {
+    za = "toggle",
+    ["<Tab>"] = "toggle",
+    zc = "close",
+    zo = "open",
+    zR = "open_all",
+    ["<S-Tab>"] = "open_all",
+    zM = "close_all",
+  }
+  for lhs, how in pairs(folds) do
     map(lhs, function()
       local state = current()
       if state then
@@ -1647,7 +1837,7 @@ function M.open(dot_path, nodes, opts)
   local state = {
     bufnr = bufnr,
     dot_path = dot_path,
-    graph = M.graph(text),
+    full = M.graph(text),
     nodes = nodes and M.match_nodes(text, nodes),
     format = format,
     trail = {},
@@ -1655,6 +1845,7 @@ function M.open(dot_path, nodes, opts)
     direction = "down",
     folded = {},
   }
+  state.graph = state.full
   if opts.direction == "right" and state.graph and state.graph.tree_roots then
     state.direction = "right"
   end

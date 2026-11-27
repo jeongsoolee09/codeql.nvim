@@ -279,9 +279,11 @@ Branches run side by side, so the nodes at the same depth of each branch share a
 
 As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off.
 
+`<Tab>` or `za` folds the nodes below the selected node into it, or unfolds them, and `<S-Tab>` or `zR` unfolds all of them. Only the nodes that can't be reached without going through a folded node are hidden, so in an AST that's the subtree of the node, and folding one branch of a CFG keeps the nodes after the branches join. A folded node is drawn as `+`, its label followed by how many nodes it hides, like `if (x) [+3]`. Moving into what a folded node hides, with `j`, `g<CR>` or a button, unfolds it, like moving into a fold in Vim.
+
 `QL results path-graph`, or `gG` in the panel, shows the paths of the path-problem result at the cursor as a graph, its sources at the top and its sink at the bottom. Steps at the same location are a single node, so you can see where the paths of a result part ways and join again. With the cursor on a step of a path, its node is selected, and visiting a node goes to its step like the panel.
 
-`QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. `za` / `zc` / `zo` toggle, fold or unfold the subtree of the selected node, and `zR` / `zM` unfold or fold them all; a folded node shows how many nodes it hides, and selecting one of them, with `l`, `g<CR>` or a button, unfolds it. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
+`QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. Folding the selected node folds its subtree, and `l` moves into a folded subtree. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
 
 - `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
 - `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
@@ -292,7 +294,8 @@ As the selection moves, the source location of the selected node is shown in ano
 - `<LeftMouse>`: select the node of the label or lane clicked, or visit it when it is selected
 - `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
 - `t`: turn a tree to draw it from left to right, or top down
-- `za` / `zc` / `zo` / `zR` / `zM`: fold subtrees of trees drawn from left to right, like folds in Vim
+- `<Tab>` / `za`, `zc`, `zo`: toggle, fold or unfold the nodes below the selected node, like folds in Vim
+- `<S-Tab>` / `zR`, `zM`: unfold or fold all nodes
 - `gr`: redraw
 - `q`: close
 
