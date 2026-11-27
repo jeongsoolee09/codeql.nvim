@@ -217,6 +217,49 @@ local function closing(tokens, i)
   return #tokens
 end
 
+-- the shapes of the parameterized modules instantiated along the module
+-- path S, like "Global<Config>" for "TaintTracking::Global<Lib::Config>::Flow::p/0",
+-- each the last name of a module with the shapes of its arguments, those
+-- along S itself first and then those within the arguments
+local function shapes(s)
+  local i = 1
+  local nested = {}
+  local function path()
+    local found, last = {}, nil
+    while true do
+      local name = s:match("^[^:<>,]*", i)
+      i = i + #name
+      last = name
+      if s:sub(i, i) == "<" then
+        i = i + 1
+        local args = {}
+        repeat
+          local inner = path()
+          table.insert(args, inner.last)
+          vim.list_extend(nested, inner.found)
+          local c = s:sub(i, i)
+          i = i + 1
+        until c ~= ","
+        last = name .. "<" .. table.concat(args, ",") .. ">"
+        table.insert(found, last)
+      end
+      if s:sub(i, i + 1) ~= "::" then
+        return { found = found, last = last }
+      end
+      i = i + 2
+    end
+  end
+  local found = path().found
+  return vim.list_extend(vim.list_extend({}, found), nested), found
+end
+
+-- the shape of the instantiation of a parameterized module EXPR, like
+-- "Global<Config>" for "TaintTracking::Global<Config>"
+function M.shape(expr)
+  local _, found = shapes((expr:gsub("%s", "")))
+  return found[#found]
+end
+
 -- the definitions of the QL source LINES, each with the keys its compiled
 -- relations are named by, like "M::C.p/1", and its 0-based rows, innermost last
 function M.outline(lines)
@@ -272,9 +315,28 @@ function M.outline(lines)
         scopes[#scopes + 1] = { prefix = key .. (v == "class" and "." or "::"), class = v == "class" and nxt.v }
         i = j + 1
       else
-        -- an alias, like `module M = N;`
+        -- an alias, like `module M = N;`, or an instantiation, like
+        -- `module F = TaintTracking::Global<Config>;`
+        local from = j + 1
         while tokens[j] and tokens[j].v ~= ";" do
           j = j + 1
+        end
+        local expr = {}
+        for k = from, j - 1 do
+          table.insert(expr, tokens[k].v)
+        end
+        expr = table.concat(expr)
+        if v == "module" and expr:find("<", 1, true) then
+          local erow = tokens[math.min(j, #tokens)].row
+          add {
+            keys = {},
+            kind = "instance",
+            name = nxt.v,
+            expr = expr,
+            shape = M.shape(expr),
+            srow = token.row,
+            erow = erow,
+          }
         end
         start, query = nil, nil
         i = j + 1
@@ -364,7 +426,9 @@ function M.key(name, module)
     if not s then
       break
     end
-    if s == 1 or not name:sub(s - 1, s - 1):match "[%w_]" then
+    -- the query module starts the name, but for prefixes like "project#",
+    -- and is not a library module of the same name, like "Lib::Query::p"
+    if s == 1 or name:sub(s - 1, s - 1) == "#" then
       local rest = name:sub(e + 1)
       -- instantiations of parameterized modules
       local stripped
@@ -443,10 +507,13 @@ end
 -- the BLOCKS of a dump defining the relations of the query module MODULE,
 -- with the definitions of DEFS they come from
 function M.map(blocks, module, defs)
-  local by_key = {}
+  local by_key, by_shape = {}, {}
   for _, def in ipairs(defs) do
     for _, key in ipairs(def.keys) do
       by_key[key] = by_key[key] or def
+    end
+    if def.shape then
+      by_shape[def.shape] = by_shape[def.shape] or def
     end
   end
   local mapped = {}
@@ -454,6 +521,13 @@ function M.map(blocks, module, defs)
     for _, name in ipairs(block.names) do
       local key = M.key(name, module)
       local def = key and lookup(by_key, key)
+      if not def and next(by_shape) and name:find("<", 1, true) then
+        -- the relations of a module the query instantiates, named after
+        -- the module and its fully qualified arguments
+        for _, shape in ipairs(shapes((name:gsub("`", ""):gsub("^[%l_]*#", "")))) do
+          def = def or by_shape[shape]
+        end
+      end
       if def then
         mapped[#mapped + 1] = { block = block, def = def }
         break
@@ -601,7 +675,7 @@ local function activate(state, def, origin)
     local mentions = vim.tbl_map(function(key)
       return "/* " .. state.module .. "::" .. key .. " */"
     end, def.keys)
-    for row, line in ipairs(vim.api.nvim_buf_get_lines(view.buf, 0, -1, false)) do
+    for row, line in ipairs(#mentions > 0 and view.lines or {}) do
       for _, mention in ipairs(mentions) do
         local col = line:find(mention, 1, true)
         if col then
@@ -712,11 +786,33 @@ local function draw(state, view)
     vim.list_extend(lines, dump, block.first, block.last)
     spans[#spans + 1] = { first = first, last = #lines - 1, def = def, block = block }
   end
+  local groups = {}
   if state.error then
     lines = state.error
   else
-    for _, m in ipairs(state.mapped[view.kind]) do
+    -- the code of each definition together, in the order of the query
+    local order = {}
+    for i, def in ipairs(state.defs) do
+      order[def] = i
+    end
+    local mapped = {}
+    for i, m in ipairs(state.mapped[view.kind]) do
+      mapped[i] = { m = m, i = i }
+    end
+    table.sort(mapped, function(a, b)
+      local x, y = order[a.m.def] or 0, order[b.m.def] or 0
+      return x ~= y and x < y or (x == y and a.i < b.i)
+    end)
+    for _, entry in ipairs(mapped) do
+      local m = entry.m
+      local group = groups[#groups]
+      if not group or group.def ~= m.def then
+        group = { def = m.def, first = #lines + (#lines > 0 and 1 or 0), count = 0 }
+        groups[#groups + 1] = group
+      end
       add(m.block, m.def)
+      group.last = #lines - 1
+      group.count = group.count + 1
     end
     for _, block in ipairs(state.peeks[view.kind]) do
       add(block)
@@ -726,11 +822,59 @@ local function draw(state, view)
     end
   end
   view.spans = spans
+  view.lines = lines
+  local win = window(view.buf)
+  local open = {}
+  if win then
+    for _, fold in ipairs(view.folds or {}) do
+      if vim.api.nvim_win_call(win, function()
+        return vim.fn.foldclosed(fold.first + 1)
+      end) == -1 then
+        open[fold.def.name] = true
+      end
+    end
+  end
   vim.bo[view.buf].modifiable = true
   vim.api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
   vim.bo[view.buf].modifiable = false
   vim.bo[view.buf].modified = false
+  -- the many relations of a module the query instantiates fold into one line
+  view.folds = vim.tbl_filter(function(group)
+    return group.def.kind == "instance"
+  end, groups)
+  if win then
+    vim.api.nvim_win_call(win, function()
+      vim.wo[0][0].foldmethod = "manual"
+      vim.wo[0][0].foldtext = "v:lua.require'codeql.xray'.foldtext()"
+      vim.wo[0][0].foldenable = true
+      vim.cmd "normal! zE"
+      for _, fold in ipairs(view.folds) do
+        vim.cmd(string.format("%d,%dfold", fold.first + 1, fold.last + 1))
+        if open[fold.def.name] then
+          vim.cmd(string.format("%dfoldopen", fold.first + 1))
+        end
+      end
+    end)
+  end
   set_winbar(state, view)
+end
+
+-- the line of a closed fold of the relations of an instantiated module
+function M.foldtext()
+  local buf, first = vim.api.nvim_get_current_buf(), vim.v.foldstart - 1
+  for _, state in pairs(xrays) do
+    local view = view_of(state, buf)
+    for _, fold in ipairs(view and view.folds or {}) do
+      if fold.first == first then
+        local text =
+          string.format("▸ %s  ·  %d blocks  ·  %s  ·  zo opens", fold.def.name, fold.count, fold.def.expr)
+        local n = colors(state)[fold.def]
+        local group = state.active == fold.def and "CodeqlXrayActive" or n and "CodeqlXray" .. n or "Folded"
+        return { { text, group } }
+      end
+    end
+  end
+  return vim.fn.foldtext()
 end
 
 local function render(state)
@@ -889,6 +1033,7 @@ local function peek(state, view)
       if span.block == block then
         vim.cmd "normal! m'"
         vim.api.nvim_win_set_cursor(0, { span.first + 1, 0 })
+        vim.cmd "normal! zv"
         return true
       end
     end
@@ -925,21 +1070,40 @@ local function jump_block(view, direction)
   end
 end
 
+-- the relation NAME without the prefixes, hashes and suffixes the DIL and the
+-- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
+local function bare(name)
+  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
+  local depth = 0
+  for i = 1, #name do
+    local c = name:sub(i, i)
+    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
+    if c == "#" and depth == 0 then
+      return name:sub(1, i - 1)
+    end
+  end
+  return name
+end
+
 -- the span of SPANS with the code of the definition of the span HERE,
--- preferring the one of the same relation
+-- preferring the one of the same relation, then of the same bare relation
 local function counterpart(spans, here)
-  local first
+  local first, similar
+  local bares = vim.tbl_map(bare, here.block.names)
   for _, span in ipairs(spans) do
     if span.def == here.def then
       for _, name in ipairs(span.block.names) do
         if vim.tbl_contains(here.block.names, name) then
           return span
         end
+        if not similar and vim.tbl_contains(bares, bare(name)) then
+          similar = span
+        end
       end
       first = first or span
     end
   end
-  return first
+  return similar or first
 end
 
 -- goes to the view of the other dump at the code of the same definition,
@@ -962,6 +1126,7 @@ local function other(state, view)
       vim.api.nvim_set_current_win(win)
       if target then
         vim.api.nvim_win_set_cursor(win, { target.first + 1, 0 })
+        vim.cmd "normal! zv"
       end
       return
     end

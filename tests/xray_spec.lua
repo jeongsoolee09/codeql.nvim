@@ -77,6 +77,8 @@ describe("xray keys", function()
     assert.is_nil(xray.key("`Files::Container.getRelativePath/0#dispred#6933ed0f`", "Deep"))
     assert.is_nil(xray.key("`DeepLib::p/0#12`", "Deep"))
     assert.is_nil(xray.key("`NotDeep::p/0#12`", "Deep"))
+    -- a library module named like the query
+    assert.is_nil(xray.key("`DeepQuery::Deep::isSink/1#55`", "Deep"))
   end)
 end)
 
@@ -121,6 +123,49 @@ local ra = {
   "EVALUATE NONRECURSIVE RELATION:",
   "  #select(int b, int n) :- ",
   "    {2} r1 = SCAN `Deep::Inner::Big.lines/0#dispred#77` OUTPUT In.0 'b', In.1 'n'",
+  "    return r1",
+}
+
+-- Inst.ql, instantiating parameterized modules
+local inst = {
+  "import javascript", -- 0
+  "module Flow = TaintTracking::Global<Config>;", -- 1
+  "module Graph = PathGraph<Flow::PathNode,", -- 2
+  "  Flow::PathGraph>;", -- 3
+  "from Flow::PathNode n", -- 4
+  "select n", -- 5
+}
+
+local G = "TaintTracking::Global<Lib::Config>::Flow"
+
+local inst_dil = {
+  "`" .. G .. "::p/0#1`()",
+  "{ }",
+  "",
+  "`Lib::PathGraph<" .. G .. "::PathNode," .. G .. "::PathGraph>::edges/2#2`(int a, int b)",
+  "{ }",
+  "",
+  "`Impl::Sens<" .. G .. "::Input>::q/0#3`()",
+  "{ }",
+  "",
+  "`TaintTracking::Global<Lib::Other>::Flow::p/0#4`()",
+  "{ }",
+  "",
+  "#select(int n)",
+  "{ }",
+}
+
+local inst_ra = {
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  `Impl::Sens<" .. G .. "::Input>::q/0#3`() :- ",
+  "    return r1",
+  "",
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  `num#" .. G .. "::p/0#9`(int x) :- ",
+  "    return r1",
+  "",
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  #select(int n) :- ",
   "    return r1",
 }
 
@@ -185,14 +230,35 @@ describe("xray dumps", function()
     local class = xray.map({ { first = 1, last = 1, names = { "Deep::Inner::Big#33" } } }, "Deep", defs)
     assert.are.equal("class", class[1].def.kind)
   end)
+
+  it("maps the relations of the modules a query instantiates to their aliases", function()
+    local defs = xray.outline(inst)
+    assert.are.same(
+      { "instance Flow 1-1", "instance Graph 2-3", "select select 4-5" },
+      vim.tbl_map(function(d)
+        return string.format("%s %s %d-%d", d.kind, d.name, d.srow, d.erow)
+      end, defs)
+    )
+    assert.are.same({ "Global<Config>", "PathGraph<PathNode,PathGraph>" }, { defs[1].shape, defs[2].shape })
+    assert.are.equal("Global<Opt<int>>", xray.shape "M::Global<Lib::Opt<int>>")
+    -- named after the instantiated module, through the ones it instantiates,
+    -- but for those of other arguments
+    assert.are.same(
+      { "Flow", "Graph", "Flow", "select" },
+      vim.tbl_map(function(m)
+        return m.def.name
+      end, xray.map(xray.blocks(inst_dil, "DIL"), "Inst", defs))
+    )
+  end)
 end)
 
--- the x-ray of Deep.ql with a view of each of KINDS, windows left to right
-local function open_xray(kinds)
+-- the x-ray of Deep.ql with a view of each of KINDS, windows left to right,
+-- or of the query NAME with the LINES and the dumps DUMPS
+local function open_xray(kinds, name, lines, dumps)
   vim.cmd "silent! only | enew"
   local src = vim.api.nvim_get_current_buf()
-  vim.api.nvim_buf_set_name(src, vim.fn.tempname() .. "/Deep.ql")
-  vim.api.nvim_buf_set_lines(src, 0, -1, false, source)
+  vim.api.nvim_buf_set_name(src, vim.fn.tempname() .. "/" .. (name or "Deep") .. ".ql")
+  vim.api.nvim_buf_set_lines(src, 0, -1, false, lines or source)
   local state = xray.attach(src, kinds)
   for _, view in ipairs(state.views) do
     vim.cmd "rightbelow vsplit"
@@ -201,8 +267,8 @@ local function open_xray(kinds)
   vim.cmd "1wincmd w"
   xray.show(state, {
     success = true,
-    DIL = dil,
-    RA = ra,
+    DIL = dumps and dumps.DIL or dil,
+    RA = dumps and dumps.RA or ra,
     messages = { { severity = "WARNING", message = "unused predicate 'unused'" } },
   })
   return state, src
@@ -443,5 +509,52 @@ describe("xray columns", function()
     vim.cmd("bwipeout " .. ra_view.buf)
     assert.are.same({ dil_view }, state.views)
     assert.are.equal(state, xray.get(src))
+  end)
+end)
+
+describe("xray instances", function()
+  local state, src, dil_view, ra_view
+
+  before_each(function()
+    state, src = open_xray({ "DIL", "RA" }, "Inst", inst, { DIL = inst_dil, RA = inst_ra })
+    dil_view, ra_view = state.views[1], state.views[2]
+  end)
+
+  after_each(function()
+    xray.close(src)
+    vim.cmd("bwipeout! " .. src)
+  end)
+
+  it("folds the relations of an instantiated module into one line", function()
+    local win = vim.fn.bufwinid(dil_view.buf)
+    vim.api.nvim_win_call(win, function()
+      -- the code of each definition together, in the order of the query
+      assert.are.same({ 1, 5 }, { vim.fn.foldclosed(1), vim.fn.foldclosedend(1) })
+      assert.are.equal(
+        "▸ Flow  ·  2 blocks  ·  TaintTracking::Global<Config>  ·  zo opens",
+        vim.fn.foldtextresult(1)
+      )
+      assert.are.equal(7, vim.fn.foldclosed(7))
+      assert.are.equal("#select(int n)", vim.fn.getline(vim.fn.foldclosedend(7) + 2))
+    end)
+    -- and keeps an open one open
+    vim.api.nvim_win_call(win, function()
+      vim.cmd "1foldopen"
+    end)
+    xray.show(state, { success = true, DIL = inst_dil, RA = inst_ra })
+    vim.api.nvim_win_call(win, function()
+      assert.are.same({ -1, 7 }, { vim.fn.foldclosed(1), vim.fn.foldclosed(7) })
+    end)
+  end)
+
+  it("goes to the same relation in the other dump, named differently, opening its fold", function()
+    vim.cmd "2wincmd w"
+    vim.cmd "1foldopen"
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal(ra_view.buf, vim.api.nvim_get_current_buf())
+    assert.are.equal(-1, vim.fn.foldclosed ".")
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    assert.are.equal("  `num#" .. G .. "::p/0#9`(int x) :- ", vim.fn.getline(row + 1))
   end)
 end)
