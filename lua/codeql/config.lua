@@ -46,8 +46,6 @@ function M.setup(opts)
       -- show the source of the selected node of a text diagram in another
       -- window, highlighted with CodeqlFollowSource, without leaving the graph
       follow_source = true,
-      -- flash the followed source with CodeqlPulse, see panel.pulse_duration
-      follow_pulse = true,
       -- "right" draws ASTs from left to right, roots at the left, and "down"
       -- top down like other graphs, `t` turns the diagram
       ast_direction = "right",

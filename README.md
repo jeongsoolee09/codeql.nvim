@@ -147,7 +147,6 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
 - graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
 - graph.ast_direction: `"right"` to draw ASTs from left to right, or `"down"` to draw them top down (default: `"right"`)
-- graph.follow_pulse: Flash the source shown for the selected node, for `panel.pulse_duration` (default: `true`)
 
 eg:
 
@@ -274,9 +273,9 @@ Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text
   o-'  join  a.js:4
 ```
 
-Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x`, it and its label in bold red (`CodeqlGraphSelected`), and described below the diagram, with its predecessors and successors.
+Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. Nodes are bold (`CodeqlGraphNode`). The selected node is drawn as `x`, it and its label in bold red (`CodeqlGraphSelected`), brighter on dark backgrounds, and described below the diagram, with its predecessors and successors.
 
-As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off. The source also flashes with `CodeqlPulse`; set `graph.follow_pulse = false` to turn just that off.
+As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off.
 
 `QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. `za` / `zc` / `zo` toggle, fold or unfold the subtree of the selected node, and `zR` / `zM` unfold or fold them all; a folded node shows how many nodes it hides, and selecting one of them, with `l`, `g<CR>` or a button, unfolds it. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
 
