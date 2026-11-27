@@ -698,6 +698,12 @@ local commands = {
         require("codeql.performance").summary()
       end,
     },
+    hotspots = {
+      description = "Show the relations of the last run of the query by how their tuples blow up, beside the run before",
+      handler = function()
+        require("codeql.performance").hotspots()
+      end,
+    },
     ["performance-compare"] = {
       description = "Compare where the time of two query runs went",
       handler = function()

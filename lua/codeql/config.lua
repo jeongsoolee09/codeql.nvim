@@ -37,6 +37,9 @@ function M.setup(opts)
     performance = {
       -- predicates shown in a performance summary
       max_predicates = 300,
+      -- how many times as many tuples as a relation reads or makes a step of
+      -- it makes to be told it blows up, as by VS Code
+      blowup = 50,
     },
     graph = {
       -- how `@kind graph` results are shown at first: "text" draws them as a

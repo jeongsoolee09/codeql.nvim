@@ -115,6 +115,190 @@ function M.compare_rows(from, to)
   return rows
 end
 
+function M.milliseconds(ms)
+  if ms < 1 then
+    return "<1 ms"
+  end
+  return ms >= 1000 and string.format("%.1f s", ms / 1000) or string.format("%d ms", ms)
+end
+
+-- N in at most four characters, like "2.8k" or "13M"
+function M.count(n)
+  for _, unit in ipairs { { 1e9, "G" }, { 1e6, "M" }, { 1e3, "k" } } do
+    if n >= unit[1] then
+      local x = n / unit[1]
+      return x < 9.95 and string.format("%.1f%s", x, unit[2]) or string.format("%d%s", math.floor(x + 0.5), unit[2])
+    end
+  end
+  return tostring(n)
+end
+
+-- a blowup of B times, like "×2.5" or "×812"
+function M.times(b)
+  return b < 9.95 and string.format("×%.1f", b) or "×" .. M.count(math.floor(b + 0.5))
+end
+
+-- the blowup worth telling, that of VS Code's warnings of bad join orders
+function M.threshold()
+  return config.values.performance and config.values.performance.blowup or 50
+end
+
+-- the rows of each relation of EVENTS, by RA hash
+function M.sizes(events)
+  local sizes = {}
+  for _, event in ipairs(events) do
+    if event.raHash then
+      sizes[event.raHash] = event.evaluationStrategy == "SENTINEL_EMPTY" and 0 or event.resultSize or 0
+    end
+  end
+  return sizes
+end
+
+-- the rows of the largest relation EVENT reads, or of its own if larger, nil
+-- if it reads none with rows: a step making many times as many tuples blows up
+function M.scale(event, sizes)
+  local input = 0
+  for _, hash in pairs(event.dependencies or {}) do
+    input = math.max(input, sizes[hash] or 0)
+  end
+  return input > 0 and math.max(input, event.resultSize or 0) or nil
+end
+
+-- the tuples of each step of each pipeline of EVENT, by its reference, over
+-- the iterations of a recursive one; the counts skip the return lines, -1
+-- being no count
+function M.step_counts(event)
+  local sums = {}
+  for _, run in ipairs(event.pipelineRuns or {}) do
+    local sum = sums[run.raReference] or {}
+    for i, n in ipairs(run.counts or {}) do
+      if n >= 0 then
+        sum[i] = (sum[i] or 0) + n
+      end
+    end
+    sums[run.raReference] = sum
+  end
+  return sums
+end
+
+-- the line of the I-th counted step of the pipeline REF of EVENT
+local function step_line(event, ref, i)
+  local n = 0
+  for _, line in ipairs(event.ra and event.ra[ref] or {}) do
+    if not vim.trim(line):match "^return" then
+      n = n + 1
+      if n == i then
+        return line
+      end
+    end
+  end
+end
+
+-- the name of a relation without the hashes a compile gives it, to tell it
+-- in the runs of another compile of the query
+function M.stable(name)
+  return (name:gsub("#%x%x%x%x%x%x%x%x#", "#"):gsub("#%x%x%x%x%x%x%x%x$", ""))
+end
+
+-- the time and rows of each relation computed in EVENTS, with the step of
+-- its pipelines making the most tuples, its peak, and how many times as many
+-- tuples as it reads or makes that is, its blowup, after the join order
+-- metric of VS Code
+function M.blowups(events)
+  local sizes = M.sizes(events)
+  -- the relations read from the cache, by key
+  local rows, by = { cached = {} }, {}
+  for _, event in ipairs(events) do
+    local name = event.predicateName
+    if name and (event.evaluationStrategy == "CACHE_HIT" or event.evaluationStrategy == "CACHACA") then
+      rows.cached[M.stable(name)] = true
+    end
+    if name and (event.millis or event.pipelineRuns) and event.evaluationStrategy ~= "SENTINEL_EMPTY" then
+      local key = M.stable(name)
+      local row = by[key]
+      if not row then
+        row = { name = name, key = key, event = event, millis = 0, rows = 0 }
+        by[key] = row
+        rows[#rows + 1] = row
+      end
+      row.millis = row.millis + (event.millis or 0)
+      row.rows = row.rows + (event.resultSize or 0)
+      local scale = M.scale(event, sizes)
+      for ref, sum in pairs(M.step_counts(event)) do
+        for i = 1, table.maxn(sum) do
+          local n = sum[i]
+          local blowup = n and scale and n / scale
+          if n and ((blowup or -1) > (row.blowup or -1) or (blowup == row.blowup and n > (row.peak or -1))) then
+            row.peak, row.blowup, row.event = n, blowup, event
+            row.ref, row.step = ref, step_line(event, ref, i)
+          end
+        end
+      end
+    end
+  end
+  return rows
+end
+
+-- ROWS told the rows of the same relations in the run BEFORE, as `before`,
+-- with the relations not evaluated since, as `gone`, and `cached` when read
+-- from the cache
+function M.against(rows, before)
+  local old, seen = {}, {}
+  for _, row in ipairs(before) do
+    old[row.key] = row
+  end
+  for _, row in ipairs(rows) do
+    row.before = old[row.key]
+    seen[row.key] = true
+  end
+  for _, row in ipairs(before) do
+    if not seen[row.key] then
+      rows[#rows + 1] = {
+        name = row.name,
+        key = row.key,
+        event = row.event,
+        before = row,
+        gone = true,
+        cached = rows.cached and rows.cached[row.key] or nil,
+      }
+    end
+  end
+  return rows
+end
+
+local sorts = {
+  blowup = function(row)
+    return row.blowup or (row.before and row.before.blowup) or -1, row.millis or 0
+  end,
+  time = function(row)
+    return row.millis or (row.before and row.before.millis) or 0, row.blowup or -1
+  end,
+  change = function(row)
+    return math.abs((row.millis or 0) - (row.before and row.before.millis or 0)), row.blowup or -1
+  end,
+}
+
+-- sorts ROWS by the largest blowup, time or change in time, the relations not
+-- evaluated last but by the change
+function M.sort(rows, by)
+  local key = sorts[by]
+  table.sort(rows, function(a, b)
+    if by ~= "change" and (a.gone or false) ~= (b.gone or false) then
+      return not a.gone
+    end
+    local a1, a2 = key(a)
+    local b1, b2 = key(b)
+    if a1 ~= b1 then
+      return a1 > b1
+    end
+    if a2 ~= b2 then
+      return a2 > b2
+    end
+    return a.name < b.name
+  end)
+  return rows
+end
+
 -- calls CB with the summary events of the evaluator log of a history ENTRY
 local function summary_events(entry, cb)
   if not entry.log_path or not util.is_file(entry.log_path) then
@@ -215,8 +399,14 @@ local function show(name, lines, rows, header_lines)
       util.err_message "No source position for this predicate"
       return
     end
-    -- in another window, keeping the table
-    local win = util.other_window(bufnr)
+    -- in a window showing the file, or another one, keeping the table
+    local win
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)) == file then
+        win = w
+      end
+    end
+    win = win or util.other_window(bufnr)
     if win then
       vim.api.nvim_set_current_win(win)
     else
@@ -236,6 +426,233 @@ end
 
 -- the events of the last summary, for showing relational algebra
 M.events = {}
+
+local function has_log(entry)
+  return entry.log_path ~= nil and not entry.quick_eval and util.is_file(entry.log_path)
+end
+
+local function clock(entry)
+  return entry.epoch and os.date("%H:%M:%S", entry.epoch) or entry.time or "?"
+end
+
+-- whether the history entries A and B are the same run, the data of an
+-- autocommand being a copy
+function M.same_run(a, b)
+  return a ~= nil and b ~= nil and a.log_path ~= nil and a.log_path == b.log_path
+end
+
+-- the run of the same query before the history ENTRY, with an evaluator log
+function M.previous(entry)
+  local runs = require("codeql.history").entries()
+  local found = false
+  for i = #runs, 1, -1 do
+    if found and runs[i].query == entry.query and has_log(runs[i]) then
+      return runs[i]
+    end
+    found = found or M.same_run(runs[i], entry)
+  end
+end
+
+-- the last run of the query at PATH, with an evaluator log
+function M.last(path)
+  local runs = require("codeql.history").entries()
+  for i = #runs, 1, -1 do
+    if runs[i].query == path and has_log(runs[i]) then
+      return runs[i]
+    end
+  end
+end
+
+local function total(events)
+  local sum = 0
+  for _, event in ipairs(events) do
+    sum = sum + (event.millis or 0)
+  end
+  return sum
+end
+
+-- the cells of the table of hotspots, each a text and its highlight
+local function hotspot_cells(row, before)
+  local threshold = M.threshold()
+  local cells = {}
+  local function cell(text, width, group)
+    cells[#cells + 1] = { pad(text, width, true), group }
+    cells[#cells + 1] = { "  " }
+  end
+  local function blowup_group(b)
+    return b and b >= threshold and "DiagnosticWarn" or nil
+  end
+  if row.gone then
+    cell(row.cached and "cached" or "gone", 7, "Comment")
+    cell("", 6)
+    cell("", 6)
+    cell("", 8)
+  else
+    cell(row.blowup and M.times(row.blowup) or "-", 7, blowup_group(row.blowup))
+    cell(row.peak and M.count(row.peak) or "-", 6)
+    cell(M.count(row.rows), 6)
+    local group
+    local was = row.before and row.before.millis
+    if was and math.abs(row.millis - was) >= 5 then
+      group = row.millis < was * 0.8 and "DiagnosticOk" or row.millis > was * 1.25 and "DiagnosticError" or nil
+    end
+    cell(M.milliseconds(row.millis), 8, group)
+  end
+  if before then
+    cells[#cells] = { "│ ", "Comment" }
+    local b = row.before
+    if b then
+      cell(b.blowup and M.times(b.blowup) or "-", 7, blowup_group(b.blowup) and "DiagnosticWarn" or "Comment")
+      cell(b.peak and M.count(b.peak) or "-", 6, "Comment")
+      cell(M.milliseconds(b.millis), 8, "Comment")
+    else
+      cell("new", 7, "Comment")
+      cell("", 6)
+      cell("", 8)
+    end
+    cells[#cells] = { "│ ", "Comment" }
+  end
+  cells[#cells + 1] = { row.name }
+  return cells
+end
+
+local hotspot_ns = vim.api.nvim_create_namespace "codeql_hotspots"
+
+-- shows the relations of the run ENTRY of a query by their blowup, beside
+-- the same ones in the run BEFORE it, the previous run of the query unless
+-- false; the last run of the query in the current buffer without ENTRY
+function M.hotspots(entry, before)
+  if not entry then
+    local path = vim.api.nvim_buf_get_name(0)
+    local xray = package.loaded["codeql.xray"]
+    for _, state in pairs(xray and xray.all() or {}) do
+      for _, view in ipairs(state.views) do
+        if view.buf == vim.api.nvim_get_current_buf() then
+          path = state.path
+        end
+      end
+    end
+    entry = M.last(path)
+    if not entry then
+      require("codeql.history").select("Hotspots of", has_log, function(e)
+        M.hotspots(e, before)
+      end)
+      return
+    end
+  end
+  if before == nil then
+    before = M.previous(entry) or false
+  end
+  M.summary_events(entry, function(events)
+    local function show_with(before_events)
+      M.events = events
+      local rows = M.blowups(events)
+      if before_events then
+        M.against(rows, M.blowups(before_events))
+      end
+      local threshold = M.threshold()
+      local exploding, computed, cached = 0, 0, 0
+      for _, row in ipairs(rows) do
+        computed = computed + (row.gone and 0 or 1)
+        cached = cached + (row.cached and 1 or 0)
+        if row.blowup and row.blowup >= threshold then
+          exploding = exploding + 1
+        end
+      end
+      local data = { by = "blowup" }
+      local render
+      render = function()
+        M.sort(rows, data.by)
+        local max = config.values.performance and config.values.performance.max_predicates or 300
+        local title = string.format(
+          "Hotspots of %s at %s: %d of %s blow up %s or more, in %s",
+          vim.fn.fnamemodify(entry.query, ":t"),
+          clock(entry),
+          exploding,
+          computed,
+          M.times(threshold),
+          M.milliseconds(total(events))
+        )
+        if before_events then
+          title = title .. string.format(", %s at %s", M.milliseconds(total(before_events)), clock(before))
+          if cached > 0 then
+            -- what it computed before, it reads now
+            title = title .. string.format(", which computed %d read from the cache now", cached)
+          end
+        end
+        title = title .. "  (sorted by " .. data.by .. ": <CR> QL, r RA, s sort, q close)"
+        local header = {
+          { pad("Blowup", 7, true) .. "  " },
+          { pad("Peak", 6, true) .. "  " },
+          { pad("Rows", 6, true) .. "  " },
+          { pad("Time", 8, true) .. "  " },
+        }
+        if before_events then
+          header[#header] = { pad("Time", 8, true) .. "│ " }
+          vim.list_extend(header, {
+            { pad("Before", 7, true) .. "  " },
+            { pad("Peak", 6, true) .. "  " },
+            { pad("Time", 8, true) .. "│ " },
+          })
+        end
+        header[#header + 1] = { "Relation" }
+        local lines, marks, shown = { title }, {}, {}
+        local function add(cells)
+          local text, col = "", 0
+          for _, c in ipairs(cells) do
+            if c[2] then
+              marks[#marks + 1] = { #lines, col, col + #c[1], c[2] }
+            end
+            text = text .. c[1]
+            col = col + #c[1]
+          end
+          lines[#lines + 1] = text
+        end
+        add(header)
+        for i, row in ipairs(rows) do
+          if i > max then
+            lines[#lines + 1] = string.format("... %d more relations", #rows - max)
+            break
+          end
+          add(hotspot_cells(row, before_events))
+          shown[#shown + 1] = row
+        end
+        show("codeql://hotspots", lines, shown, 2)
+        local bufnr = vim.api.nvim_get_current_buf()
+        vim.api.nvim_buf_clear_namespace(bufnr, hotspot_ns, 0, -1)
+        for _, m in ipairs(marks) do
+          vim.api.nvim_buf_set_extmark(bufnr, hotspot_ns, m[1], m[2], { end_col = m[3], hl_group = m[4] })
+        end
+        local order = before_events and { "blowup", "time", "change" } or { "blowup", "time" }
+        vim.keymap.set("n", "s", function()
+          for i, by in ipairs(order) do
+            if by == data.by then
+              data.by = order[i % #order + 1]
+              break
+            end
+          end
+          render()
+        end, { buffer = bufnr, desc = "Sort by blowup, time or change in time" })
+        vim.keymap.set("n", "r", function()
+          local row = M.rows[bufnr] and M.rows[bufnr].rows[vim.api.nvim_win_get_cursor(0)[1] - 2]
+          if not row then
+            return
+          end
+          local xray = package.loaded["codeql.xray"]
+          if not (xray and xray.reveal(entry.query, row.event.predicateName, row.step)) then
+            M.show_ra(row.event.predicateName, row.step)
+          end
+        end, { buffer = bufnr, desc = "Go to the step of the relation making the most tuples" })
+      end
+      render()
+    end
+    if before then
+      M.summary_events(before, show_with)
+    else
+      show_with()
+    end
+  end)
+end
 
 -- shows where the time of a query run from the history went
 function M.summary(entry)
@@ -360,8 +777,9 @@ function M.compare()
   end)
 end
 
--- shows the relational algebra of the predicate NAME in the last summary
-function M.show_ra(name)
+-- shows the relational algebra of the predicate NAME in the last summary,
+-- at the line STEP if given
+function M.show_ra(name, step)
   local lines = {}
   for _, event in ipairs(M.events) do
     if event.predicateName == name and event.ra then
@@ -425,7 +843,8 @@ function M.show_ra(name)
   else
     vim.api.nvim_set_current_win(win)
   end
-  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local row = step and vim.fn.index(lines, step) or -1
+  vim.api.nvim_win_set_cursor(0, { math.max(row + 1, 1), 0 })
   vim.keymap.set("n", "q", "<cmd>close<CR>", { buffer = bufnr, desc = "Close" })
 end
 
