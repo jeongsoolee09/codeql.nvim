@@ -512,7 +512,7 @@ local function set_winbar(state, view)
     return (part:gsub("%%", "%%%%"))
   end, parts)
   -- a narrow window cuts the bar after the kind, not before it
-  vim.wo[win][0].winbar = escaped[1] .. "%<  ·  " .. table.concat(escaped, "  ·  ", 2)
+  vim.wo[win][0].winbar = escaped[1] .. "  ·  %<" .. table.concat(escaped, "  ·  ", 2)
 end
 
 -- the definitions with code in either dump, numbered by their colors
