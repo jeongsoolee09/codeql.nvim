@@ -777,6 +777,28 @@ describe("graph viewer", function()
     assert.equals(paths[2][2], jumped)
   end)
 
+  it("opens in another window than the current one, or else beside it", function()
+    vim.cmd.bwipeout(bufnr)
+    vim.cmd "only"
+    local query = vim.api.nvim_get_current_win()
+    vim.cmd "vsplit"
+    vim.cmd.enew()
+    local source = vim.api.nvim_get_current_buf()
+    bufnr = graph.open(write(diamond), diamond_nodes)
+    assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+    assert.equals(query, vim.api.nvim_get_current_win())
+    assert.equals(bufnr, vim.api.nvim_win_get_buf(query))
+    assert.equals(source, vim.api.nvim_win_get_buf(vim.fn.win_getid(vim.fn.winnr "#")))
+    -- but not in the panel
+    vim.cmd.bwipeout(bufnr)
+    vim.cmd "only"
+    vim.bo.filetype = "codeql_panel"
+    vim.cmd "vsplit"
+    vim.cmd.enew()
+    bufnr = graph.open(write(diamond), diamond_nodes)
+    assert.equals(3, #vim.api.nvim_tabpage_list_wins(0))
+  end)
+
   it("shows the dot source of graphs it can't draw", function()
     bufnr = graph.open(write "digraph { a -> b }")
     state = graph._state(bufnr)

@@ -834,20 +834,30 @@ local function warn(msg)
   vim.notify(msg, vim.log.levels.WARN, { title = "CodeQL" })
 end
 
--- returns the window to show the nodes of the graph of STATE in: the
--- previous window or another one of the tab, or else a new one
-local function source_window(state)
+-- returns the previous window or else another one of the tab that is not
+-- EXCEPT and not showing BUFNR, the panel or a float
+local function other_window(bufnr, except)
   local candidates = { vim.fn.win_getid(vim.fn.winnr "#") }
   vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
   for _, win in ipairs(candidates) do
     if
       win ~= 0
-      and vim.api.nvim_win_get_buf(win) ~= state.bufnr
+      and win ~= except
+      and vim.api.nvim_win_get_buf(win) ~= bufnr
       and vim.api.nvim_win_get_config(win).relative == ""
       and not vim.tbl_contains({ "codeql_panel", "codeql_performance" }, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
     then
       return win
     end
+  end
+end
+
+-- returns the window to show the nodes of the graph of STATE in, see
+-- `other_window', or else a new one
+local function source_window(state)
+  local win = other_window(state.bufnr)
+  if win then
+    return win
   end
   vim.cmd "aboveleft vsplit"
   local win = vim.api.nvim_get_current_win()
@@ -1650,7 +1660,14 @@ function M.open(dot_path, nodes, opts)
   if win then
     vim.api.nvim_set_current_win(win)
   else
-    vim.cmd "botright vsplit"
+    -- like Emacs' `switch-to-buffer-other-window', so that what the graph
+    -- was opened from stays beside it
+    win = other_window(bufnr, vim.api.nvim_get_current_win())
+    if win then
+      vim.api.nvim_set_current_win(win)
+    else
+      vim.cmd "botright vsplit"
+    end
     vim.api.nvim_win_set_buf(0, bufnr)
   end
   render(state)
