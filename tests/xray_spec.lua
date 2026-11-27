@@ -233,6 +233,21 @@ describe("xray dumps", function()
     assert.is_nil(blocks[2].diff)
   end)
 
+  it("sums the time and rows of a relation, telling a bare name only one relation has", function()
+    local costs = xray.costs {
+      { predicateName = "M::p/0#aa", millis = 2, resultSize = 3 },
+      { predicateName = "M::p/0#aa", millis = 5, resultSize = 4 },
+      { predicateName = "num#M::q/0#bb", millis = 1, resultSize = 1 },
+      { predicateName = "M::q/0#cc", millis = 1, resultSize = 1 },
+      { predicateName = "cached_M::r/0#dd", evaluationStrategy = "CACHACA", resultSize = 2 },
+    }
+    assert.are.same({ 7, 7, 9 }, { costs.by["M::p/0#aa"].millis, costs.by["M::p/0#aa"].rows, costs.total })
+    assert.are.equal(costs.by["M::p/0#aa"], costs.bare["M::p/0"])
+    assert.is_false(costs.bare["M::q/0"])
+    assert.are.same({ how = "cached", rows = 2 }, { how = costs.bare["M::r/0"].how, rows = costs.bare["M::r/0"].rows })
+    assert.is_nil(costs.bare["M::r/0"].computed)
+  end)
+
   it("maps the blocks of the query module to its definitions", function()
     local defs = xray.outline(source)
     local mapped = xray.map(xray.blocks(ra, "RA"), "Deep", defs)
@@ -550,6 +565,112 @@ describe("xray columns", function()
     xray.show(state, { success = true, DIL = dil, RA = changed })
     assert.are.same({}, vim.api.nvim_buf_get_extmarks(ra_view.buf, diff, 0, -1, {}))
     assert.is_falsy(vim.wo[win].winbar:find("changed", 1, true))
+  end)
+
+  it("tells the time, rows and tuples of the relations the last run of the query evaluated", function()
+    local performance = require "codeql.performance"
+    local summary_events = performance.summary_events
+    performance.summary_events = function(_, callback)
+      callback {
+        -- the same plan, on another relation, recursive over two iterations
+        {
+          predicateName = "Deep::Inner::Big.lines/0#dispred#77",
+          millis = 1200,
+          resultSize = 4999,
+          ra = { base = { "    {2} r1 = SCAN `cached_Other::q/1#22` OUTPUT In.0, In.1", "    return r1" } },
+          pipelineRuns = { { raReference = "base", counts = { 2000 } }, { raReference = "base", counts = { 2999 } } },
+        },
+        -- the same plan, on the cached relation, named unquoted
+        {
+          predicateName = "#select",
+          millis = 0,
+          resultSize = 7,
+          ra = { pipeline = { "    {2} r1 = SCAN cached_Deep::Inner::Big.lines/0#dispred#77 OUTPUT In.0, In.1", "    return r1" } },
+          -- -1 for no count
+          pipelineRuns = { { raReference = "pipeline", counts = { 7 } }, { raReference = "pipeline", counts = { -1 } } },
+        },
+        -- another plan, timed with its layer
+        {
+          predicateName = "Other::q/1#22",
+          evaluationStrategy = "IN_LAYER",
+          resultSize = 1,
+          ra = { pipeline = { "    {1} r1 = CONSTANT(int)[2]", "    return r1" } },
+          pipelineRuns = { { raReference = "pipeline", counts = { 1 } } },
+        },
+        -- the library, not shown
+        { predicateName = "Lib::helper/1#11", millis = 500, resultSize = 1, ra = {}, pipelineRuns = {} },
+        -- a DIL relation inlined in the RA, not evaluated
+        { predicateName = "Deep::Inner::big/2#0154355b", evaluationStrategy = "SENTINEL_EMPTY" },
+      }
+    end
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeqlQueryRun",
+      data = { query = state.path, log_path = "evaluator-log.jsonl" },
+    })
+    performance.summary_events = summary_events
+
+    local cost = vim.api.nvim_create_namespace "codeql_xray_cost"
+    -- the virtual text of the cost marks on the RA line ROW
+    local function on(row)
+      local out = {}
+      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(ra_view.buf, cost, { row, 0 }, { row, -1 }, { details = true })) do
+        local d = m[4]
+        for _, chunk in ipairs(d.virt_text or {}) do
+          out[#out + 1] = (d.virt_text_pos == "overlay" and "over:" or "eol:") .. chunk[1]
+        end
+        for _, line in ipairs(d.virt_lines or {}) do
+          local text = ""
+          for _, chunk in ipairs(line) do
+            text = text .. chunk[1]
+          end
+          out[#out + 1] = "below:" .. text
+        end
+      end
+      return out
+    end
+    local function at(pattern)
+      return on(vim.fn.match(ra_view.lines, pattern))
+    end
+    -- the counts summed over the iterations, over the indentation, and the
+    -- relation the evaluated step reads instead
+    assert.are.same(
+      { "over:5.0k", "below:  ≠ {2} r1 = SCAN `cached_Other::q/1#22` OUTPUT In.0, In.1" },
+      at "SCAN `Deep::Inner::big"
+    )
+    local select = vim.fn.match(ra_view.lines, "SCAN `Deep::Inner::Big.lines/0#dispred#77` OUTPUT")
+    assert.are.same({ "over:  7 " }, on(select))
+    assert.are.same({ "eol:⏱ <1 ms · 7 rows" }, on(select + 1))
+    -- the plan evaluated where the dump has no steps of its shape, after
+    -- the time of the whole layer
+    local q = vim.fn.match(ra_view.lines, "prev_delta")
+    assert.are.same({}, on(q))
+    assert.are.same({
+      "eol:⏱ 1.2 s · 5.0k rows",
+      "below:    evaluated with the statistics of the database:",
+      "below:  1 {1} r1 = CONSTANT(int)[2]",
+      "below:    return r1",
+    }, on(q + 1))
+    -- the time of the query's own relations of the whole run
+    local win = vim.fn.bufwinid(ra_view.buf)
+    assert.is_truthy(vim.wo[win].winbar:find("⏱ 1.2 s of 1.7 s", 1, true))
+    -- the DIL at the closing brace of the block
+    local dil_row = #dil_view.lines - 1
+    local dil_marks = vim.api.nvim_buf_get_extmarks(dil_view.buf, cost, { dil_row, 0 }, { dil_row, -1 }, { details = true })
+    assert.are.equal("⏱ <1 ms · 7 rows", dil_marks[1][4].virt_text[1][1])
+    local big = vim.fn.match(dil_view.lines, "^}", vim.fn.match(dil_view.lines, "big/2"))
+    dil_marks = vim.api.nvim_buf_get_extmarks(dil_view.buf, cost, { big, 0 }, { big, -1 }, { details = true })
+    assert.are.equal("⏱ skipped: an input is empty", dil_marks[1][4].virt_text[1][1])
+    -- a run taking it from the cache
+    performance.summary_events = function(_, callback)
+      callback { { predicateName = "Deep::Inner::big/2#0154355b", evaluationStrategy = "CACHACA", resultSize = 3 } }
+    end
+    vim.api.nvim_exec_autocmds("User", {
+      pattern = "CodeqlQueryRun",
+      data = { query = state.path, log_path = "evaluator-log.jsonl" },
+    })
+    performance.summary_events = summary_events
+    dil_marks = vim.api.nvim_buf_get_extmarks(dil_view.buf, cost, { big, 0 }, { big, -1 }, { details = true })
+    assert.are.equal("⏱ cached · 3 rows", dil_marks[1][4].virt_text[1][1])
   end)
 
   it("peeks at the same relation of the libraries in the other dump", function()

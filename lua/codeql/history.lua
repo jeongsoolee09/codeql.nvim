@@ -21,6 +21,7 @@ function M.save_bqrs(entry, query_path, db_path, kind, id, count, bufnr)
   entry.epoch = vim.fn.localtime()
   entry.time = vim.fn.strftime "%c"
   table.insert(history, entry)
+  vim.api.nvim_exec_autocmds("User", { pattern = "CodeqlQueryRun", data = entry, modeline = false })
 end
 
 function M.entries()
