@@ -503,7 +503,7 @@ function M.resolve_ram()
     return vim.startswith(i, "-J")
   end, ram_opts)
   cache.ram = ram_opts
-  M.message("Memory options " .. vim.inspect(ram_opts))
+  M.debug("Memory options " .. vim.inspect(ram_opts))
   return ram_opts
 end
 

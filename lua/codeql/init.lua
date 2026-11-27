@@ -77,7 +77,7 @@ function M.set_database(dbpath, cb)
     util.err_message("Incorrect database: " .. dbpath)
   end
   if database then
-    util.message("Database set to " .. database)
+    util.debug("Database set to " .. database)
     local metadata = util.database_info(database)
     if not metadata then
       util.err_message("Could not load the database " .. vim.inspect(database))
