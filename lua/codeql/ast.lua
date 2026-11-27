@@ -519,7 +519,7 @@ function M.build_ast(jsonPath, bufnr)
   local position = M._entries[bufnr].as_graph
   if position then
     M._entries[bufnr].as_graph = nil
-    require("codeql.graph").open_ast(roots, vim.api.nvim_buf_get_name(bufnr), position)
+    require("codeql.graph").open_ast(roots, vim.api.nvim_buf_get_name(bufnr), position, bufnr)
     return
   end
 

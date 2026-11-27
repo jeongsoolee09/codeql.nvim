@@ -147,6 +147,7 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
 - graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
 - graph.ast_direction: `"right"` to draw ASTs from left to right, or `"down"` to draw them top down (default: `"right"`)
+- graph.ast_sync: select the node at the cursor of the source of an AST graph (default: `true`)
 
 eg:
 
@@ -284,6 +285,8 @@ As the selection moves, the source location of the selected node is shown in ano
 `QL results path-graph`, or `gG` in the panel, shows the paths of the path-problem result at the cursor as a graph, its sources at the top and its sink at the bottom. Steps at the same location are a single node, so you can see where the paths of a result part ways and join again. With the cursor on a step of a path, its node is selected, and visiting a node goes to its step like the panel.
 
 `QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. Folding the selected node folds its subtree, and `l` moves into a folded subtree. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
+
+While an AST graph is shown, moving the cursor in its source file selects the innermost node at the cursor, or the folded node hiding it, and highlights its location there, leaving the cursor where it is. Set `graph.ast_sync = false` to turn this off.
 
 - `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
 - `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
