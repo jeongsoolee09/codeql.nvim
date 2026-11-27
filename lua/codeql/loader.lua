@@ -94,7 +94,7 @@ function M.process_results(opts, info)
     return
   elseif not opts.counted then
     -- the results of templated queries show up by themselves
-    local processing = templated and util.debug or util.message
+    local processing = (templated or vim.endswith(queryPath, "/printCfg.ql")) and util.debug or util.message
     processing(string.format("Processing %d results for %s", count, queryPath))
   end
 
