@@ -31,24 +31,39 @@ local M = {}
 local ns = vim.api.nvim_create_namespace "codeql_graph"
 local details_ns = vim.api.nvim_create_namespace "codeql_graph_details"
 local follow_ns = vim.api.nvim_create_namespace "codeql_graph_follow"
-local pulse_ns = vim.api.nvim_create_namespace "codeql_graph_pulse"
 
 -- state of the graph buffers, by buffer number
 local graphs = {}
 
+-- the default color of the selected node, red, bright on dark backgrounds
+local function selected_color()
+  local light = vim.o.background == "light"
+  return { fg = light and "#ee0000" or "#ff5f5f", ctermfg = light and 160 or 203 }
+end
+
 local function set_highlights()
-  -- the selected node stands out in bright red
-  vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, fg = "#ff4040", ctermfg = 203, bold = true })
+  local color = selected_color()
+  vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, fg = color.fg, ctermfg = color.ctermfg, bold = true })
   vim.api.nvim_set_hl(0, "CodeqlGraphSelectedLabel", { default = true, link = "CodeqlGraphSelected" })
+  vim.api.nvim_set_hl(0, "CodeqlGraphNode", { default = true, bold = true })
   vim.api.nvim_set_hl(0, "CodeqlGraphButton", { default = true, link = "Underlined" })
   vim.api.nvim_set_hl(0, "CodeqlFollowSource", { default = true, link = "Visual" })
-  vim.api.nvim_set_hl(0, "CodeqlPulse", { default = true, link = "IncSearch" })
 end
 set_highlights()
+local highlights_group = vim.api.nvim_create_augroup("codeql_graph_highlights", {})
 -- colorschemes clear the highlights they don't define
-vim.api.nvim_create_autocmd("ColorScheme", {
-  group = vim.api.nvim_create_augroup("codeql_graph_highlights", {}),
-  callback = set_highlights,
+vim.api.nvim_create_autocmd("ColorScheme", { group = highlights_group, callback = set_highlights })
+vim.api.nvim_create_autocmd("OptionSet", {
+  group = highlights_group,
+  pattern = "background",
+  callback = function()
+    -- the default color follows the background, a color set by the user stays
+    local fg = vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelected" }).fg
+    if fg == 0xee0000 or fg == 0xff5f5f then
+      local color = selected_color()
+      vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { fg = color.fg, ctermfg = color.ctermfg, bold = true })
+    end
+  end,
 })
 
 -- reads the dot string starting at index I of S, after its opening quote,
@@ -868,34 +883,10 @@ local function visit(state, id)
   jump(node, { target_winid = source_window(state) })
 end
 
-local pulses = 0
-
--- flashes the followed source highlighted in buffer BUFNR
-local function pulse(bufnr)
-  vim.api.nvim_buf_clear_namespace(bufnr, pulse_ns, 0, -1)
-  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, follow_ns, 0, -1, { details = true })) do
-    vim.api.nvim_buf_set_extmark(bufnr, pulse_ns, mark[2], mark[3], {
-      end_row = mark[4].end_row,
-      end_col = mark[4].end_col,
-      hl_group = "CodeqlPulse",
-      priority = 5000,
-    })
-  end
-  pulses = pulses + 1
-  local this = pulses
-  vim.defer_fn(function()
-    -- unless a newer flash took over
-    if this == pulses and vim.api.nvim_buf_is_valid(bufnr) then
-      vim.api.nvim_buf_clear_namespace(bufnr, pulse_ns, 0, -1)
-    end
-  end, (config.values.panel or {}).pulse_duration or 600)
-end
-
 -- removes the highlight of the source of the selected node
 local function unfollow(state)
   if state.followed and vim.api.nvim_buf_is_valid(state.followed) then
     vim.api.nvim_buf_clear_namespace(state.followed, follow_ns, 0, -1)
-    vim.api.nvim_buf_clear_namespace(state.followed, pulse_ns, 0, -1)
   end
   state.followed = nil
 end
@@ -916,9 +907,6 @@ local function follow(state)
   jump(node, { target_winid = target, stay_in_panel = true, range_ns = follow_ns, hl_group = "CodeqlFollowSource" })
   if vim.api.nvim_win_is_valid(target) then
     state.followed = vim.api.nvim_win_get_buf(target)
-    if (config.values.graph or {}).follow_pulse ~= false then
-      pulse(state.followed)
-    end
   end
   if vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_set_current_win(win)
@@ -1066,6 +1054,12 @@ local function render_text(state)
   set_lines(state.bufnr, 0, -1, lines)
   for _, mark in ipairs(marks) do
     vim.api.nvim_buf_set_extmark(state.bufnr, ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
+  end
+  for _, cell in pairs(state.cells) do
+    vim.api.nvim_buf_set_extmark(state.bufnr, ns, cell.row - 1, cell.column, {
+      end_col = cell.column + 1,
+      hl_group = "CodeqlGraphNode",
+    })
   end
   for i, row in ipairs(rows) do
     if row.link then

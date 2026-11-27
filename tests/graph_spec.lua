@@ -283,11 +283,32 @@ describe("AST graphs", function()
     vim.cmd "silent! %bwipeout!"
   end)
 
-  it("show the selected node in bold red, whatever the colorscheme", function()
+  it("show the selected node in bold red, whatever the colorscheme and background", function()
+    local function selected()
+      local hl = vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelected" })
+      return { hl.fg, hl.bold }
+    end
+    vim.o.background = "dark"
     vim.cmd "colorscheme default"
-    local hl = vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelected" })
-    assert.same({ 0xff4040, true }, { hl.fg, hl.bold })
+    assert.same({ 0xff5f5f, true }, selected())
     assert.equals("CodeqlGraphSelected", vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelectedLabel" }).link)
+    assert.is_true(vim.api.nvim_get_hl(0, { name = "CodeqlGraphNode" }).bold)
+    -- even without a colorscheme to reload, OptionSet waits for VimEnter
+    vim.g.colors_name = nil
+    local function background(value)
+      vim.o.background = value
+      vim.api.nvim_exec_autocmds("OptionSet", { pattern = "background" })
+    end
+    background "light"
+    assert.same({ 0xee0000, true }, selected())
+    background "dark"
+    assert.same({ 0xff5f5f, true }, selected())
+    -- a color of the user stays
+    vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { fg = "#00ff00" })
+    background "light"
+    assert.same({ 0x00ff00 }, selected())
+    vim.o.background = "dark"
+    vim.cmd "colorscheme default"
   end)
 
   it("lay out trees with lines past the subtrees of earlier siblings", function()
@@ -392,6 +413,17 @@ describe("graph viewer", function()
     })
     assert.same({ 0, 2 }, { overlay[1], overlay[2] })
     assert.equals("x", overlay[3].virt_text[1][1])
+    -- the other nodes are bold
+    local nodes = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, -1, 0, -1, { details = true })) do
+      if mark[4].hl_group == "CodeqlGraphNode" then
+        table.insert(nodes, { mark[2], mark[3], mark[4].end_col })
+      end
+    end
+    table.sort(nodes, function(a, b)
+      return a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])
+    end)
+    assert.same({ { 0, 2, 3 }, { 1, 2, 3 }, { 1, 4, 5 }, { 2, 2, 3 } }, nodes)
     assert.same({ 1, 2 }, vim.api.nvim_win_get_cursor(0))
     assert.equals(" if (x)%#Comment#  a.js:1", vim.wo.winbar)
     -- the label of the selected node is bold in the details too
@@ -607,8 +639,6 @@ describe("graph viewer", function()
   it("follows the source of the selected node without leaving the graph", function()
     vim.cmd "silent! %bwipeout!"
     config.values.graph.follow_source = true
-    local panel_config = config.values.panel
-    config.values.panel = { pulse_duration = 20 }
     local source = vim.api.nvim_create_buf(true, false)
     vim.api.nvim_buf_set_lines(source, 0, -1, false, { "if (x)", "  then", "  else", "join" })
     local followed = {}
@@ -622,8 +652,8 @@ describe("graph viewer", function()
     bufnr = graph.open(write(diamond), diamond_nodes)
     state = graph._state(bufnr)
     local namespaces = vim.api.nvim_get_namespaces()
-    local function highlights(ns)
-      return #vim.api.nvim_buf_get_extmarks(source, namespaces[ns or "codeql_graph_follow"], 0, -1, {})
+    local function highlights()
+      return #vim.api.nvim_buf_get_extmarks(source, namespaces.codeql_graph_follow, 0, -1, {})
     end
     assert.same({ { 1, true, "CodeqlFollowSource" } }, followed)
     assert.equals(bufnr, vim.api.nvim_get_current_buf())
@@ -632,12 +662,6 @@ describe("graph viewer", function()
     assert.same({ 2, true, "CodeqlFollowSource" }, followed[2])
     assert.same({ 3, true, "CodeqlFollowSource" }, followed[3])
     assert.equals(bufnr, vim.api.nvim_get_current_buf())
-    assert.equals(1, highlights())
-    -- the followed source flashes
-    assert.equals(1, highlights "codeql_graph_pulse")
-    assert.is_true(vim.wait(500, function()
-      return highlights "codeql_graph_pulse" == 0
-    end))
     assert.equals(1, highlights())
     -- the highlight goes with the text diagram
     vim.fn.executable = function()
@@ -651,14 +675,9 @@ describe("graph viewer", function()
     vim.cmd.bwipeout(bufnr)
     assert.equals(0, highlights())
     -- and can be turned off
-    config.values.graph.follow_pulse = false
-    bufnr = graph.open(write(diamond), diamond_nodes)
-    assert.equals(5, #followed)
-    assert.equals(0, highlights "codeql_graph_pulse")
     config.values.graph.follow_source = false
     bufnr = graph.open(write(diamond), diamond_nodes)
-    assert.equals(5, #followed)
-    config.values.panel = panel_config
+    assert.equals(4, #followed)
   end)
 
   it("shows the dot source of graphs it can't draw", function()
