@@ -474,32 +474,40 @@ function M.def_at(defs, row)
   return best
 end
 
--- the x-rays, by the buffer of their query
+-- the x-rays, by the buffer of their query, each with its views, the
+-- buffers showing the DIL or RA of the query
 local xrays = {}
 
-local function source_window(state)
-  local win = vim.fn.bufwinid(state.src)
-  return win ~= -1 and win or nil
-end
-
-local function xray_window(state)
-  local win = state.buf and vim.fn.bufwinid(state.buf)
+local function window(bufnr)
+  local win = bufnr and vim.fn.bufwinid(bufnr)
   return win and win ~= -1 and win or nil
 end
 
-local function set_winbar(state)
-  local win = xray_window(state)
+local function view_of(state, bufnr)
+  for _, view in ipairs(state.views) do
+    if view.buf == bufnr then
+      return view
+    end
+  end
+end
+
+local function other_kind(kind)
+  return kind == "DIL" and "RA" or "DIL"
+end
+
+local function set_winbar(state, view)
+  local win = window(view.buf)
   if not win then
     return
   end
-  local parts = { " " .. state.kind }
+  local parts = { " " .. view.kind }
   if state.compiling then
     table.insert(parts, "compiling…")
   elseif state.result then
-    table.insert(parts, string.format("%d of %d blocks", #(state.mapped or {}), #state.blocks[state.kind]))
+    table.insert(parts, string.format("%d of %d blocks", #state.mapped[view.kind], #state.blocks[view.kind]))
     table.insert(parts, string.format("%.1fs", state.elapsed or 0))
   end
-  table.insert(parts, "<Tab> " .. (state.kind == "DIL" and "RA" or "DIL"))
+  table.insert(parts, "<Tab> " .. other_kind(view.kind))
   vim.wo[win][0].winbar = table.concat(parts, "  ·  "):gsub("%%", "%%%%")
 end
 
@@ -527,42 +535,68 @@ local function mark_lines(bufnr, namespace, first, last, group, priority)
   })
 end
 
--- highlights the code of DEF in the x-ray and DEF in the query, revealing
--- the one not under the cursor
-local function activate(state, def, from_xray)
+-- shows the 0-based ROW in the window WIN when it's out of view
+local function reveal(win, row)
+  local top, bottom = vim.fn.line("w0", win), vim.fn.line("w$", win)
+  if row + 1 < top or row + 1 > bottom then
+    vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
+    vim.api.nvim_win_call(win, function()
+      vim.cmd "normal! zt"
+    end)
+  end
+end
+
+-- highlights DEF in the query and its code in every view, revealing them in
+-- the windows but the one of ORIGIN, "source" or a view, it was picked in
+local function activate(state, def, origin)
   vim.api.nvim_buf_clear_namespace(state.src, active_ns, 0, -1)
-  if vim.api.nvim_buf_is_valid(state.buf) then
-    vim.api.nvim_buf_clear_namespace(state.buf, active_ns, 0, -1)
+  for _, view in ipairs(state.views) do
+    vim.api.nvim_buf_clear_namespace(view.buf, active_ns, 0, -1)
   end
   state.active = def
   if not def then
     return
   end
   mark_lines(state.src, active_ns, def.srow, def.erow, "CodeqlXrayActive", 5000)
-  local first
-  for _, span in ipairs(state.spans or {}) do
-    if span.def == def then
-      mark_lines(state.buf, active_ns, span.first, span.last, "CodeqlXrayActive", 5000)
-      first = first or span.first
-    end
+  local src_win = window(state.src)
+  if origin and origin ~= "source" and src_win then
+    reveal(src_win, def.srow)
   end
-  local win = from_xray and source_window(state) or (not from_xray and xray_window(state))
-  local row = from_xray and def.srow or first
-  if win and row then
-    local top, bottom = vim.fn.line("w0", win), vim.fn.line("w$", win)
-    if row + 1 < top or row + 1 > bottom then
-      vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
-      vim.api.nvim_win_call(win, function()
-        vim.cmd "normal! zt"
-      end)
+  for _, view in ipairs(state.views) do
+    local first
+    for _, span in ipairs(view.spans) do
+      if span.def == def then
+        mark_lines(view.buf, active_ns, span.first, span.last, "CodeqlXrayActive", 5000)
+        first = first or span.first
+      end
+    end
+    local win = window(view.buf)
+    if origin and origin ~= view and win and first then
+      reveal(win, first)
     end
   end
 end
 
--- colors the definitions of the query and their code in the x-ray
+-- the kinds of the views a definition has no code in, nor its inner ones
+local function uncoded(state, def)
+  local kinds = {}
+  for _, view in ipairs(state.views) do
+    local coded = false
+    for _, other in ipairs(state.defs) do
+      if state.coded[view.kind][other] and other.srow >= def.srow and other.erow <= def.erow then
+        coded = true
+      end
+    end
+    if not coded then
+      table.insert(kinds, view.kind)
+    end
+  end
+  return kinds
+end
+
+-- colors the definitions of the query and their code in the views
 local function paint(state)
   vim.api.nvim_buf_clear_namespace(state.src, ns, 0, -1)
-  vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
   local numbers = colors(state)
   for _, def in ipairs(state.defs) do
     local n = numbers[def]
@@ -571,36 +605,33 @@ local function paint(state)
       mark_lines(state.src, ns, def.srow, def.erow, "CodeqlXray" .. n, 4096 - math.min(def.erow - def.srow, 4000))
     end
   end
-  for _, span in ipairs(state.spans) do
-    if span.def and numbers[span.def] then
-      mark_lines(state.buf, ns, span.first, span.last, "CodeqlXray" .. numbers[span.def], 100)
+  for _, view in ipairs(state.views) do
+    vim.api.nvim_buf_clear_namespace(view.buf, ns, 0, -1)
+    for _, span in ipairs(view.spans) do
+      if span.def and numbers[span.def] then
+        mark_lines(view.buf, ns, span.first, span.last, "CodeqlXray" .. numbers[span.def], 100)
+      end
     end
   end
   if not state.result then
     return
   end
-  -- definitions without code, and without inner definitions with code
   for _, def in ipairs(state.defs) do
-    local coded = state.coded[state.kind][def]
-    for _, other in ipairs(state.defs) do
-      if state.coded[state.kind][other] and other.srow >= def.srow and other.erow <= def.erow then
-        coded = true
-      end
-    end
-    if not coded then
+    local kinds = uncoded(state, def)
+    if #kinds > 0 then
       local why = state.unused[def.name] and "unused" or "inlined"
       vim.api.nvim_buf_set_extmark(state.src, ns, def.srow, 0, {
-        virt_text = { { "no " .. state.kind .. ": " .. why, "CodeqlXrayNone" } },
+        virt_text = { { "no " .. table.concat(kinds, " or ") .. ": " .. why, "CodeqlXrayNone" } },
         strict = false,
       })
     end
   end
 end
 
--- draws the code of the definitions of the query, then the blocks peeked at
-local function render(state)
+-- draws the code of the definitions of the query in VIEW, then the blocks peeked at
+local function draw(state, view)
   local lines, spans = {}, {}
-  local dump = state.result and state.result[state.kind] or {}
+  local dump = state.result and state.result[view.kind] or {}
   local function add(block, def)
     if #lines > 0 then
       lines[#lines + 1] = ""
@@ -612,40 +643,43 @@ local function render(state)
   if state.error then
     lines = state.error
   else
-    for _, m in ipairs(state.mapped or {}) do
+    for _, m in ipairs(state.mapped[view.kind]) do
       add(m.block, m.def)
     end
-    for _, block in ipairs(state.peeks[state.kind]) do
+    for _, block in ipairs(state.peeks[view.kind]) do
       add(block)
     end
     if state.result and #lines == 0 then
-      lines = { "-- no " .. state.kind .. " comes from " .. state.module .. ".ql" }
+      lines = { "-- no " .. view.kind .. " comes from " .. state.module .. ".ql" }
     end
   end
-  state.spans = spans
-  vim.bo[state.buf].modifiable = true
-  vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
-  vim.bo[state.buf].modifiable = false
-  vim.bo[state.buf].modified = false
+  view.spans = spans
+  vim.bo[view.buf].modifiable = true
+  vim.api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
+  vim.bo[view.buf].modifiable = false
+  vim.bo[view.buf].modified = false
+  set_winbar(state, view)
+end
+
+local function render(state)
+  for _, view in ipairs(state.views) do
+    draw(state, view)
+  end
   paint(state)
-  set_winbar(state)
-  activate(state, state.active)
+  activate(state, state.active, "source")
 end
 
 -- maps the blocks of both dumps to the current definitions of the query
 local function remap(state)
   state.defs = M.outline(vim.api.nvim_buf_get_lines(state.src, 0, -1, false))
   state.coded = { DIL = {}, RA = {} }
-  state.mapped = nil
-  local all = {}
+  state.mapped = {}
   for _, kind in ipairs { "DIL", "RA" } do
-    all[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
-    for _, m in ipairs(all[kind]) do
+    state.mapped[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
+    for _, m in ipairs(state.mapped[kind]) do
       state.coded[kind][m.def] = true
     end
   end
-  state.mapped = all[state.kind]
-  state.all_mapped = all
   -- the active definition is the one at the same place
   if state.active then
     state.active = M.def_at(state.defs, state.active.srow)
@@ -704,7 +738,9 @@ local function compile(state)
   table.insert(cmd, "--")
   table.insert(cmd, state.path)
   state.compiling = vim.uv.hrtime()
-  set_winbar(state)
+  for _, view in ipairs(state.views) do
+    set_winbar(state, view)
+  end
   local job
   job = vim.system(cmd, { text = true }, function(res)
     vim.schedule(function()
@@ -725,7 +761,7 @@ local function compile(state)
   state.job = job
 end
 
--- the name of the relation under the cursor of the x-ray
+-- the name of the relation under the cursor of a view
 local function name_at_cursor()
   local line = vim.api.nvim_get_current_line()
   local col = vim.api.nvim_win_get_cursor(0)[2] + 1
@@ -739,12 +775,11 @@ local function name_at_cursor()
     s = s - 1
   end
   local name = line:match("^[^%s(),`]+", s)
-  return name and name:gsub("^#+$", "") ~= "" and name or nil
+  return name and not name:match "^#*$" and name or nil
 end
 
--- the block of the current dump defining the relation NAME
-local function find_block(state, name)
-  local kind = state.kind
+-- the block of the dump of KIND defining the relation NAME
+local function find_block(state, kind, name)
   if not state.index[kind] then
     local index = {}
     for _, block in ipairs(state.blocks[kind]) do
@@ -758,8 +793,8 @@ local function find_block(state, name)
   return index[name] or index[(name:gsub("#prev_delta$", ""):gsub("#prev$", ""))]
 end
 
-local function span_at(state, row)
-  for _, span in ipairs(state.spans) do
+local function span_at(view, row)
+  for _, span in ipairs(view.spans) do
     if span.first <= row and row <= span.last then
       return span
     end
@@ -768,15 +803,15 @@ end
 
 -- jumps to the block defining the relation under the cursor, showing the
 -- block below the others when it doesn't come from the query
-local function peek(state)
+local function peek(state, view)
   local name = name_at_cursor()
-  local block = name and state.result and find_block(state, name)
+  local block = name and state.result and find_block(state, view.kind, name)
   if not block then
-    util.message("No " .. state.kind .. " defines " .. (name or "anything here"))
+    util.message("No " .. view.kind .. " defines " .. (name or "anything here"))
     return
   end
   local function jump()
-    for _, span in ipairs(state.spans) do
+    for _, span in ipairs(view.spans) do
       if span.block == block then
         vim.cmd "normal! m'"
         vim.api.nvim_win_set_cursor(0, { span.first + 1, 0 })
@@ -785,15 +820,15 @@ local function peek(state)
     end
   end
   if not jump() then
-    table.insert(state.peeks[state.kind], block)
+    table.insert(state.peeks[view.kind], block)
     render(state)
     jump()
   end
 end
 
-local function goto_source(state)
-  local span = span_at(state, vim.api.nvim_win_get_cursor(0)[1] - 1)
-  local win = source_window(state)
+local function goto_source(state, view)
+  local span = span_at(view, vim.api.nvim_win_get_cursor(0)[1] - 1)
+  local win = window(state.src)
   if span and span.def and win then
     vim.api.nvim_set_current_win(win)
     vim.cmd "normal! m'"
@@ -801,10 +836,10 @@ local function goto_source(state)
   end
 end
 
-local function jump_block(state, direction)
+local function jump_block(view, direction)
   local row = vim.api.nvim_win_get_cursor(0)[1] - 1
   local target
-  for _, span in ipairs(state.spans) do
+  for _, span in ipairs(view.spans) do
     if direction > 0 and span.first > row and not target then
       target = span.first
     elseif direction < 0 and span.first < row then
@@ -816,26 +851,41 @@ local function jump_block(state, direction)
   end
 end
 
-local function toggle_kind(state)
-  state.kind = state.kind == "DIL" and "RA" or "DIL"
-  state.mapped = state.all_mapped and state.all_mapped[state.kind]
+-- goes to the view of the other dump at the code of the same definition,
+-- or shows the other dump in VIEW when it's the only one
+local function other(state, view)
+  local kind = other_kind(view.kind)
+  for _, v in ipairs(state.views) do
+    local win = v.kind == kind and window(v.buf)
+    if win then
+      vim.api.nvim_set_current_win(win)
+      for _, span in ipairs(v.spans) do
+        if state.active and span.def == state.active then
+          vim.api.nvim_win_set_cursor(win, { span.first + 1, 0 })
+          break
+        end
+      end
+      return
+    end
+  end
+  view.kind = kind
   render(state)
 end
 
-local function set_keymaps(state)
+local function set_keymaps(state, view)
   local function map(lhs, fn, desc)
     vim.keymap.set("n", lhs, function()
-      fn(state)
-    end, { buffer = state.buf, nowait = true, desc = desc })
+      fn(state, view)
+    end, { buffer = view.buf, nowait = true, desc = desc })
   end
-  map("<Tab>", toggle_kind, "toggle DIL and RA")
+  map("<Tab>", other, "go to the other dump, DIL or RA")
   map("gd", peek, "go to the block defining the relation under the cursor")
   map("<CR>", goto_source, "go to the definition of the block")
-  map("]]", function(s)
-    jump_block(s, 1)
+  map("]]", function(_, v)
+    jump_block(v, 1)
   end, "next block")
-  map("[[", function(s)
-    jump_block(s, -1)
+  map("[[", function(_, v)
+    jump_block(v, -1)
   end, "previous block")
   map("r", compile, "recompile the query")
   map("q", function(s)
@@ -884,56 +934,92 @@ function M.close(src)
   if not state then
     return
   end
-  local buf = state.buf
+  local views = state.views
   teardown(state.src)
-  if vim.api.nvim_buf_is_valid(buf) then
-    vim.api.nvim_buf_delete(buf, { force = true })
+  for _, view in ipairs(views) do
+    if vim.api.nvim_buf_is_valid(view.buf) then
+      vim.api.nvim_buf_delete(view.buf, { force = true })
+    end
   end
 end
 
--- the state of a new x-ray of the query in buffer SRC, without compiling it
-function M.attach(src)
+-- a new view of the dump of KIND, in a buffer named NAME
+local function add_view(state, kind, name)
+  local view = { kind = kind, spans = {} }
+  view.buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(view.buf, name)
+  vim.bo[view.buf].bufhidden = "wipe"
+  vim.bo[view.buf].modifiable = false
+  vim.bo[view.buf].filetype = "codeql_xray"
+  set_syntax(view.buf)
+  set_keymaps(state, view)
+  table.insert(state.views, view)
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = state.group,
+    buffer = view.buf,
+    callback = function()
+      local span = span_at(view, vim.api.nvim_win_get_cursor(0)[1] - 1)
+      local def = span and span.def
+      if def and def ~= state.active then
+        activate(state, def, view)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = state.group,
+    buffer = view.buf,
+    callback = function()
+      -- closing one view keeps the others
+      state.views = vim.tbl_filter(function(v)
+        return v ~= view
+      end, state.views)
+      if #state.views == 0 then
+        teardown(state.src)
+      elseif xrays[state.src] then
+        vim.schedule(function()
+          if xrays[state.src] then
+            paint(state)
+          end
+        end)
+      end
+    end,
+  })
+  return view
+end
+
+-- the state of a new x-ray of the query in buffer SRC, without compiling
+-- it, with a view of each of KINDS, DIL and RA by default
+function M.attach(src, kinds)
   local path = vim.api.nvim_buf_get_name(src)
   local state = {
     src = src,
     path = path,
     module = vim.fn.fnamemodify(path, ":t:r"),
-    kind = (require("codeql.config").values.xray or {}).kind == "RA" and "RA" or "DIL",
+    views = {},
     defs = {},
-    spans = {},
     peeks = { DIL = {}, RA = {} },
     blocks = {},
     coded = { DIL = {}, RA = {} },
+    mapped = { DIL = {}, RA = {} },
     unused = {},
+    index = {},
   }
-  state.buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_name(state.buf, "codeql-xray://" .. vim.fn.fnamemodify(path, ":t"))
-  vim.bo[state.buf].bufhidden = "wipe"
-  vim.bo[state.buf].modifiable = false
-  vim.bo[state.buf].filetype = "codeql_xray"
-  set_syntax(state.buf)
-  set_keymaps(state)
   xrays[src] = state
-
   state.group = vim.api.nvim_create_augroup("codeql_xray_" .. src, {})
+  kinds = kinds or { "DIL", "RA" }
+  local name = "codeql-xray://" .. vim.fn.fnamemodify(path, ":t")
+  for _, kind in ipairs(kinds) do
+    -- the columns are named after their dumps, the single view after the query
+    add_view(state, kind, #kinds > 1 and name .. "/" .. kind or name)
+  end
+
   vim.api.nvim_create_autocmd("CursorMoved", {
     group = state.group,
     buffer = src,
     callback = function()
       local def = M.def_at(state.defs, vim.api.nvim_win_get_cursor(0)[1] - 1)
       if def ~= state.active then
-        activate(state, def, false)
-      end
-    end,
-  })
-  vim.api.nvim_create_autocmd("CursorMoved", {
-    group = state.group,
-    buffer = state.buf,
-    callback = function()
-      local span = span_at(state, vim.api.nvim_win_get_cursor(0)[1] - 1)
-      local def = span and span.def
-      if def and def ~= state.active then
-        activate(state, def, true)
+        activate(state, def, "source")
       end
     end,
   })
@@ -959,13 +1045,6 @@ function M.attach(src)
       M.close(src)
     end,
   })
-  vim.api.nvim_create_autocmd("BufWipeout", {
-    group = state.group,
-    buffer = state.buf,
-    callback = function()
-      teardown(src)
-    end,
-  })
   return state
 end
 
@@ -977,7 +1056,7 @@ end
 function M.toggle()
   local src = vim.api.nvim_get_current_buf()
   for s, state in pairs(xrays) do
-    if state.buf == src then
+    if view_of(state, src) then
       src = s
     end
   end
@@ -993,13 +1072,26 @@ function M.toggle()
   if vim.bo[src].modified then
     vim.cmd "silent write"
   end
-  local state = M.attach(src)
+  local opts = require("codeql.config").values.xray or {}
+  local first = opts.kind == "RA" and "RA" or "DIL"
+  local kinds = opts.layout == "single" and { first } or { first, other_kind(first) }
+  local state = M.attach(src, kinds)
   local win = vim.api.nvim_get_current_win()
-  vim.cmd "rightbelow vsplit"
-  vim.api.nvim_win_set_buf(0, state.buf)
-  vim.wo[0][0].wrap = false
-  vim.wo[0][0].list = false
-  vim.wo[0][0].spell = false
+  for _, view in ipairs(state.views) do
+    vim.cmd "rightbelow vsplit"
+    vim.api.nvim_win_set_buf(0, view.buf)
+    vim.wo[0][0].wrap = false
+    vim.wo[0][0].list = false
+    vim.wo[0][0].spell = false
+  end
+  if #state.views > 1 then
+    -- the query and its views side by side, as wide as each other
+    local width = math.floor(vim.o.columns / (#state.views + 1))
+    vim.api.nvim_win_set_width(win, width)
+    for _, view in ipairs(state.views) do
+      vim.api.nvim_win_set_width(window(view.buf), width)
+    end
+  end
   vim.api.nvim_set_current_win(win)
   remap(state)
   render(state)

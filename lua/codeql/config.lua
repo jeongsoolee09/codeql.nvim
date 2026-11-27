@@ -64,7 +64,10 @@ function M.setup(opts)
       timeout = 120000,
     },
     xray = {
-      -- what the query x-ray shows at first, "DIL" or "RA", <Tab> toggles them
+      -- "columns" shows the query, its DIL and its RA side by side,
+      -- "single" one of them beside the query, <Tab> toggling them
+      layout = "columns",
+      -- the dump of the column beside the query, or the one shown at first
       kind = "DIL",
     },
     database_history = {
