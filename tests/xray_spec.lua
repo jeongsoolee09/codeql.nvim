@@ -362,6 +362,32 @@ describe("xray columns", function()
     assert.are.same({ 9, 0 }, vim.api.nvim_win_get_cursor(0))
   end)
 
+  it("goes to the code of the same relation of a definition with several", function()
+    xray.show(state, {
+      success = true,
+      DIL = vim.list_extend(vim.deepcopy(dil), { "", "#select#query(int b)", "{", "  #select(b, _)", "}" }),
+      RA = vim.list_extend(
+        vim.deepcopy(ra),
+        { "", "EVALUATE NONRECURSIVE RELATION:", "  #select#query(int b) :- ", "    return r1" }
+      ),
+    })
+    vim.cmd "2wincmd w"
+    vim.api.nvim_win_set_cursor(0, { 15, 0 })
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    assert.are.equal("  #select#query(int b) :- ", vim.api.nvim_buf_get_lines(0, row, row + 1, false)[1])
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal("#select#query(int b)", vim.api.nvim_get_current_line())
+  end)
+
+  it("keeps the kind of a dump in a narrow bar", function()
+    local bar = vim.api.nvim_eval_statusline(
+      vim.wo[vim.fn.bufwinid(ra_view.buf)].winbar,
+      { winid = vim.fn.bufwinid(ra_view.buf), use_winbar = true, maxwidth = 20 }
+    ).str
+    assert.are.equal(" RA", bar:sub(1, 3))
+  end)
+
   it("keeps the other view when one is closed", function()
     vim.cmd("bwipeout " .. ra_view.buf)
     assert.are.same({ dil_view }, state.views)
