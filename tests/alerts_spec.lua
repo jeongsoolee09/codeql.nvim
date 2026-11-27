@@ -58,4 +58,32 @@ describe("visiting an alert", function()
     alerts.next_location()
     assert.same({ "Alert 1/1, location 1/2: Flows.", "Alert 1/1, location 2/2: Flows." }, echoed)
   end)
+
+  it("waits for no key when picked from the prompt of vim.ui.select", function()
+    -- prompts to press enter only happen with a UI, so attach one to a child
+    local chan = vim.fn.jobstart({ vim.v.progpath, "--embed", "-u", "tests/minimal_init.lua" }, { rpc = true })
+    vim.rpcrequest(chan, "nvim_ui_attach", 80, 24, {})
+    vim.rpcrequest(
+      chan,
+      "nvim_exec_lua",
+      [[
+      local panel = require "codeql.panel"
+      panel.jump_to_node = function() end
+      local function issue(line)
+        local node = { label = "x", filename = "/tmp/a.js", line = line, visitable = true,
+          url = { uri = "file:///tmp/a.js", startLine = line, endLine = line, startColumn = 1, endColumn = 2 } }
+        return { paths = { { node } }, node = node, query_id = "js/q", is_folded = true, hidden = false }
+      end
+      panel.render { issues = { issue(1), issue(2) }, mode = "tree" }
+    ]],
+      {}
+    )
+    vim.rpcrequest(chan, "nvim_input", ":lua require('codeql.alerts').pick_location()<CR>")
+    vim.wait(500)
+    vim.rpcrequest(chan, "nvim_input", "2<CR>")
+    vim.wait(500)
+    local mode = vim.rpcrequest(chan, "nvim_get_mode")
+    vim.fn.jobstop(chan)
+    assert.same({ mode = "n", blocking = false }, mode)
+  end)
 end)

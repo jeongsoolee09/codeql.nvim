@@ -70,6 +70,9 @@ end
 
 -- echoes TEXT, cut short to fit the command line rather than wait for a key
 local function echo(text)
+  -- after a prompt such as the inputlist() of vim.ui.select, the message
+  -- would otherwise scroll past it and wait for a key all the same
+  vim.cmd "redraw"
   local space = vim.v.echospace
   local shown = text
   local chars = math.min(vim.fn.strchars(text), space)
