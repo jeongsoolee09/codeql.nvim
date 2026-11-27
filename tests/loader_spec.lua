@@ -85,4 +85,29 @@ describe("query results", function()
     assert.same({}, rendered)
     assert.same({ "No results for /queries/printAst.ql" }, messages)
   end)
+
+  local function results(query)
+    local cli = require "codeql.cliserver"
+    local run_async, decoded = cli.runAsync, nil
+    cli.runAsync = function(cmd)
+      decoded = cmd
+    end
+    loader.process_results(
+      { bqrs_path = "results.bqrs", query_path = "/queries/" .. query },
+      { ["result-sets"] = { { name = "#select", rows = 15 } }, ["compatible-query-kinds"] = { "Table" } }
+    )
+    cli.runAsync = run_async
+    assert.is_not_nil(decoded)
+  end
+
+  it("tell how many there are", function()
+    results "Foo.ql"
+    assert.same({ "Processing 15 results for /queries/Foo.ql" }, messages)
+  end)
+
+  it("let an AST show up by itself", function()
+    results "printAst.ql"
+    assert.same({}, rendered)
+    assert.same({}, messages)
+  end)
 end)

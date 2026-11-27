@@ -107,4 +107,21 @@ describe("the AST viewer", function()
       assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(source_win))
     end)
   end)
+
+  it("says it's on its way", function()
+    local codeql = require "codeql"
+    local run, notify = codeql.run_templated_query, vim.notify
+    local ran, notified
+    codeql.run_templated_query = function(...)
+      ran = { ... }
+    end
+    vim.notify = function(msg)
+      notified = msg
+    end
+    vim.api.nvim_buf_set_name(source, "ql://db/src/index.js")
+    codeql.run_print_ast()
+    codeql.run_templated_query, vim.notify = run, notify
+    assert.same({ "printAst", "db/src/index.js" }, ran)
+    assert.equals("Cooking up AST for index.js, please hold.", notified)
+  end)
 end)
