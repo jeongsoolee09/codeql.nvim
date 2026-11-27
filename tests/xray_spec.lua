@@ -481,6 +481,41 @@ describe("xray columns", function()
     assert.are.equal("#select#query(int b)", vim.api.nvim_get_current_line())
   end)
 
+  it("marks the block of the relation at the cursor in both dumps, as it moves", function()
+    xray.show(state, {
+      success = true,
+      DIL = vim.list_extend(vim.deepcopy(dil), { "", "#select#query(int b)", "{", "  #select(b, _)", "}" }),
+      RA = vim.list_extend(
+        vim.deepcopy(ra),
+        { "", "EVALUATE NONRECURSIVE RELATION:", "  #select#query(int b) :- ", "    return r1" }
+      ),
+    })
+    local function rows(buf)
+      local out = {}
+      for _, m in
+        ipairs(vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_create_namespace "codeql_xray_peer", 0, -1, {}))
+      do
+        out[#out + 1] = m[2]
+      end
+      return out
+    end
+    local function ra_block()
+      local r = rows(ra_view.buf)
+      return vim.api.nvim_buf_get_lines(ra_view.buf, r[1] + 1, r[1] + 2, false)[1]
+    end
+    vim.cmd "2wincmd w"
+    local select = vim.fn.search "^#select(" - 1
+    vim.api.nvim_win_set_cursor(0, { select + 1, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
+    assert.are.equal(select, rows(dil_view.buf)[1])
+    local first = ra_block()
+    vim.api.nvim_win_set_cursor(0, { vim.fn.search "^#select#query", 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
+    assert.are.same({ dil_view.spans[#dil_view.spans].first }, { rows(dil_view.buf)[1] })
+    assert.are.equal("  #select#query(int b) :- ", ra_block())
+    assert.are_not.equal(first, ra_block())
+  end)
+
   it("peeks at the same relation of the libraries in the other dump", function()
     vim.cmd "2wincmd w"
     local row = vim.fn.search "`Lib::helper"
@@ -580,6 +615,23 @@ describe("xray instances", function()
       "  `num#TaintTracking::Global<Lib::Other>::Flow::p/0#8`() :- ",
       vim.fn.getline(vim.fn.line "." + 1)
     )
+  end)
+
+  it("marks no other block for a relation only one dump has, nor for a closed fold", function()
+    xray.show(state, {
+      success = true,
+      DIL = vim.list_extend({ "`" .. G .. "::r/0#5`()", "{ }", "" }, vim.deepcopy(inst_dil)),
+      RA = inst_ra,
+    })
+    local peer = vim.api.nvim_create_namespace "codeql_xray_peer"
+    vim.cmd "2wincmd w"
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
+    assert.are.same({}, vim.api.nvim_buf_get_extmarks(dil_view.buf, peer, 0, -1, {}))
+    vim.cmd "normal! zo"
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
+    assert.are_not.same({}, vim.api.nvim_buf_get_extmarks(dil_view.buf, peer, 0, -1, {}))
+    assert.are.same({}, vim.api.nvim_buf_get_extmarks(ra_view.buf, peer, 0, -1, {}))
   end)
 
   it("goes over a closed fold as one block", function()
