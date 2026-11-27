@@ -1,5 +1,7 @@
+-- a loader of its own, which renders to this panel
 local panel = { render = function() end }
 package.loaded["codeql.panel"] = panel
+package.loaded["codeql.loader"] = nil
 local loader = require "codeql.loader"
 
 describe("loading SARIF", function()
@@ -37,5 +39,50 @@ describe("loading SARIF", function()
     assert.same({}, rendered)
     assert.equals(1, #errors)
     assert.matches("missing%.sarif", errors[1])
+  end)
+end)
+
+describe("query results", function()
+  local rendered, messages
+  local notify = vim.notify
+
+  before_each(function()
+    rendered, messages = {}, {}
+    panel.render = function(opts)
+      table.insert(rendered, opts or {})
+    end
+    vim.notify = function(msg)
+      table.insert(messages, msg)
+    end
+  end)
+
+  after_each(function()
+    vim.notify = notify
+  end)
+
+  local function no_results(query)
+    loader.process_results(
+      { bqrs_path = "results.bqrs", query_path = "/queries/" .. query },
+      { ["result-sets"] = { { name = "#select", rows = 0 } }, ["compatible-query-kinds"] = { "Table" } }
+    )
+  end
+
+  it("show that a query has none", function()
+    no_results "Foo.ql"
+    assert.equals(1, #rendered)
+    assert.same({ "No results for /queries/Foo.ql" }, messages)
+  end)
+
+  it("leave the panel alone when a source file has no definitions or references", function()
+    no_results "localDefinitions.ql"
+    no_results "localReferences.ql"
+    assert.same({}, rendered)
+    assert.same({}, messages)
+  end)
+
+  it("leave the panel alone when there's no AST to print", function()
+    no_results "printAst.ql"
+    assert.same({}, rendered)
+    assert.same({ "No results for /queries/printAst.ql" }, messages)
   end)
 end)

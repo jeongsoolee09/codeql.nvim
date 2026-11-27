@@ -39,7 +39,7 @@ function M.process(kind, results_path)
     return
   end
 
-  util.message(string.format("Processing %s", kind))
+  util.debug(string.format("Processing %s", kind))
   local results = util.read_json_file(results_path)
 
   -- no results, exiting
