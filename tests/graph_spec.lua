@@ -255,6 +255,41 @@ describe("AST graphs", function()
     vim.cmd "silent! %bwipeout!"
   end)
 
+  it("fold subtrees, unfolding them to select nodes inside", function()
+    config.values.graph = { format = "text", follow_source = false }
+    local bufnr = graph.open_ast(roots, "/src/a.js", { 2, 1 })
+    local state = graph._state(bufnr)
+    local function press(keys)
+      vim.api.nvim_feedkeys(keys, "mx", false)
+      return vim.api.nvim_buf_get_lines(bufnr, 0, state.height, false)
+    end
+    assert.equals(5, state.selected)
+    assert.same({ "  [CallExpr] +3", "  [ExprStmt]" }, press "zM")
+    -- the parent of a node selected inside a folded subtree is unfolded
+    press "K"
+    assert.equals(1, state.selected)
+    assert.same({
+      "  [CallExpr]─┬─[VarRef]",
+      "             └─(Arguments) +1",
+      "  [ExprStmt]",
+    }, press "l")
+    assert.equals(2, state.selected)
+    assert.same({ "  [CallExpr] +3", "  [ExprStmt]" }, press "hzc")
+    -- like zo in vim, folds inside the subtree stay
+    assert.equals("             └─(Arguments) +1", press("zo")[2])
+    assert.equals("  [CallExpr] +3", press("za")[1])
+    assert.equals("             └─(Arguments) +1", press("za")[2])
+    assert.equals("             └─(Arguments)───[Literal]", press("zR")[2])
+    vim.cmd "silent! %bwipeout!"
+  end)
+
+  it("show the selected node in bold red, whatever the colorscheme", function()
+    vim.cmd "colorscheme default"
+    local hl = vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelected" })
+    assert.same({ 0xff4040, true }, { hl.fg, hl.bold })
+    assert.equals("CodeqlGraphSelected", vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelectedLabel" }).link)
+  end)
+
   it("lay out trees with lines past the subtrees of earlier siblings", function()
     local lines, places = graph.tree_layout(
       { { 2, 3, 4 }, {}, { 5, 6 }, {}, {}, {} },
@@ -270,6 +305,10 @@ describe("AST graphs", function()
     assert.same({ row = 1, from = 2, to = 3 }, places[1])
     assert.same({ row = 1, from = #"  a─┬─", to = #"  a─┬─b" }, places[2])
     assert.same({ row = 3, from = #"    │   └─", to = #"    │   └─f" }, places[6])
+    -- wide characters take two screen cells
+    lines, places = graph.tree_layout({ { 2, 3 }, {}, {} }, { 1 }, { "가", "b", "c" })
+    assert.same({ "  가─┬─b", "     └─c" }, lines)
+    assert.same({ row = 1, from = 2, to = 2 + #"가" }, places[1])
     -- cycles aren't trees, even when no node has two predecessors
     local cycle = 'digraph {\n  0["label"="a"; ];\n  1["label"="b"; ];\n  0 -> 1[];\n  1 -> 0[];\n}\n'
     assert.is_not_nil(graph.graph(cycle))
