@@ -48,6 +48,9 @@ function M.setup(opts)
       follow_source = true,
       -- flash the followed source with CodeqlPulse, see panel.pulse_duration
       follow_pulse = true,
+      -- "right" draws ASTs from left to right, roots at the left, and "down"
+      -- top down like other graphs, `t` turns the diagram
+      ast_direction = "right",
       -- the image format cycled to when graphviz is installed
       image_format = "svg",
     },

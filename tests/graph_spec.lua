@@ -190,7 +190,7 @@ describe("AST graphs", function()
   end)
 
   it("are shown compact, each tree a part of its own", function()
-    config.values.graph = { format = "text", follow_source = false }
+    config.values.graph = { format = "text", follow_source = false, ast_direction = "down" }
     local bufnr = graph.open_ast(roots, "/src/a.js", { 1, 4 })
     local state = graph._state(bufnr)
     assert.equals("codeql-graph://ast-a.js", vim.api.nvim_buf_get_name(bufnr))
@@ -208,6 +208,72 @@ describe("AST graphs", function()
     }, vim.list_slice(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), 1, 7))
     assert.equals(' [Literal] "x"%#Comment#  a.js:1', vim.wo.winbar)
     vim.cmd "silent! %bwipeout!"
+  end)
+
+  it("are drawn from left to right, siblings one below the other", function()
+    config.values.graph = { format = "text", follow_source = false }
+    local notify, notified = vim.notify, {}
+    vim.notify = function(msg)
+      table.insert(notified, msg)
+    end
+    local bufnr = graph.open_ast(roots, "/src/a.js", { 1, 4 })
+    local state = graph._state(bufnr)
+    local function press(keys)
+      vim.api.nvim_feedkeys(keys, "mx", false)
+      return state.selected
+    end
+    assert.same({
+      "  [CallExpr]─┬─[VarRef]",
+      "             └─(Arguments)───[Literal]",
+      "  [ExprStmt]",
+      "",
+      '  [Literal] "x"',
+    }, vim.api.nvim_buf_get_lines(bufnr, 0, 5, false))
+    assert.equals(4, state.selected)
+    -- the cursor is on the label of the selected node
+    assert.same({ 2, #"             └─(Arguments)───" }, vim.api.nvim_win_get_cursor(0))
+    assert.equals(3, press "h")
+    assert.equals(1, press "h")
+    assert.equals(2, press "l")
+    assert.equals(3, press "j")
+    assert.equals(3, press "j")
+    assert.equals("No other sibling in that direction", notified[#notified])
+    assert.equals(2, press "k")
+    assert.equals(5, press "J")
+    assert.equals(1, press "j" and press "k")
+    -- moving the cursor to a row selects the nearest label
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    assert.equals(3, state.selected)
+    vim.api.nvim_win_set_cursor(0, { 2, #"             └─(Arguments)──" })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    assert.equals(4, state.selected)
+    press "t"
+    assert.equals("down", state.direction)
+    assert.equals("  o-.  [CallExpr]", vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)[1])
+    vim.notify = notify
+    vim.cmd "silent! %bwipeout!"
+  end)
+
+  it("lay out trees with lines past the subtrees of earlier siblings", function()
+    local lines, places = graph.tree_layout(
+      { { 2, 3, 4 }, {}, { 5, 6 }, {}, {}, {} },
+      { 1 },
+      { "a", "b", "c", "d", "e", "f" }
+    )
+    assert.same({
+      "  a─┬─b",
+      "    ├─c─┬─e",
+      "    │   └─f",
+      "    └─d",
+    }, lines)
+    assert.same({ row = 1, from = 2, to = 3 }, places[1])
+    assert.same({ row = 1, from = #"  a─┬─", to = #"  a─┬─b" }, places[2])
+    assert.same({ row = 3, from = #"    │   └─", to = #"    │   └─f" }, places[6])
+    -- cycles aren't trees, even when no node has two predecessors
+    local cycle = 'digraph {\n  0["label"="a"; ];\n  1["label"="b"; ];\n  0 -> 1[];\n  1 -> 0[];\n}\n'
+    assert.is_not_nil(graph.graph(cycle))
+    assert.is_nil(graph.graph(cycle).tree_roots)
   end)
 
   it("have short labels, the types of AST nodes", function()
@@ -367,6 +433,13 @@ describe("graph viewer", function()
       mark[2],
       mark[3].end_col,
     })
+  end)
+
+  it("only turns trees to draw them from left to right", function()
+    assert.is_nil(state.graph.tree_roots)
+    press "t"
+    assert.equals("down", state.direction)
+    assert.same({ "Only trees can be drawn from left to right", vim.log.levels.WARN }, notified[#notified])
   end)
 
   it("jumps between the roots of the graph", function()

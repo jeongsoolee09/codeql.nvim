@@ -146,6 +146,7 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.format: How graph results are shown at first: `"text"`, `"dot"` or an image format of graphviz (default: `"text"`)
 - graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
 - graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
+- graph.ast_direction: `"right"` to draw ASTs from left to right, or `"down"` to draw them top down (default: `"right"`)
 - graph.follow_pulse: Flash the source shown for the selected node, for `panel.pulse_duration` (default: `true`)
 
 eg:
@@ -277,7 +278,7 @@ Branches run side by side, so the nodes at the same depth of each branch share a
 
 As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off. The source also flashes with `CodeqlPulse`; set `graph.follow_pulse = false` to turn just that off.
 
-`QL view ast-graph` shows the AST of the current file as a graph: each top-level node is a part of its own and its children run side by side. Since ASTs are dense, the rows only list node types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node.
+`QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
 
 - `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
 - `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
@@ -287,6 +288,7 @@ As the selection moves, the source location of the selected node is shown in ano
 - `g<CR>`: pick a node to visit by its label
 - `<LeftMouse>`: select the node of the label or lane clicked, or visit it when it is selected
 - `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
+- `t`: turn a tree to draw it from left to right, or top down
 - `gr`: redraw
 - `q`: close
 
