@@ -61,9 +61,10 @@ function M.process_results(opts, info)
     count = opts.counted
   end
 
-  local templated = vim.endswith(queryPath, "/localDefinitions.ql")
-    or vim.endswith(queryPath, "/localReferences.ql")
-    or vim.endswith(queryPath, "/printAst.ql")
+  -- the definitions and references of a source file are looked up in the
+  -- background, and the results of templated queries don't go to the panel
+  local xref = vim.endswith(queryPath, "/localDefinitions.ql") or vim.endswith(queryPath, "/localReferences.ql")
+  local templated = xref or vim.endswith(queryPath, "/printAst.ql")
   if save_bqrs and not templated then
     require("codeql.history").save_bqrs {
       bqrs = bqrsPath,
@@ -84,12 +85,15 @@ function M.process_results(opts, info)
     count = total_count
   end
 
+  local message = xref and util.debug or util.message
   if count == 0 then
-    util.message(string.format("No results for %s", queryPath))
-    panel.render()
+    message(string.format("No results for %s", queryPath))
+    if not templated then
+      panel.render()
+    end
     return
   elseif not opts.counted then
-    util.message(string.format("Processing %d results for %s", count, queryPath))
+    message(string.format("Processing %d results for %s", count, queryPath))
   end
 
   -- process ASTs, definitions and references
