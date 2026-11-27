@@ -414,6 +414,21 @@ function M.resolve_library_path(queryPath)
   return decoded
 end
 
+-- returns the library path of the query pack at DIR, or nil when it can't be
+-- resolved
+function M.resolve_pack_library_path(dir)
+  local key = "dir:" .. dir
+  if cache.library_paths[key] then
+    return cache.library_paths[key]
+  end
+  local json = cli.runSync { "resolve", "library-path", "--format=json", "--dir=" .. dir }
+  local decoded = json and M.json_decode(json)
+  if decoded then
+    cache.library_paths[key] = decoded
+  end
+  return decoded
+end
+
 function M.get_version()
   return cli.runSync { "--version" }
 end

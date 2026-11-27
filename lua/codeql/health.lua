@@ -19,6 +19,8 @@ local binaries = {
   { name = "codeql", command = "codeql", args = { "--version" } },
   { name = "gh", command = "gh", args = { "--version" } },
   { name = "gh-mrva", command = "gh", args = { "mrva", "help" }, optional = true },
+  -- renders graph results as images
+  { name = "dot (graphviz)", command = "dot", args = { "-V" }, optional = true },
 }
 
 local M = {}

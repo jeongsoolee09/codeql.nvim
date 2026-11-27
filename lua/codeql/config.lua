@@ -38,6 +38,14 @@ function M.setup(opts)
       -- predicates shown in a performance summary
       max_predicates = 300,
     },
+    graph = {
+      -- how `@kind graph` results are shown at first: "text" draws them as a
+      -- diagram, "dot" shows their dot source, and image formats of graphviz
+      -- such as "svg" render them and open the image, `f` cycles through these
+      format = "text",
+      -- the image format cycled to when graphviz is installed
+      image_format = "svg",
+    },
     database_history = {
       -- where the databases used in each project are remembered, false to disable
       file = vim.fn.stdpath "state" .. "/codeql/database-history.json",

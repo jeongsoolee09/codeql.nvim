@@ -219,7 +219,7 @@ function M.run_query(opts)
   local runQuery_params = {
     body = {
       db = dbPath,
-      additionalPacks = {
+      additionalPacks = opts.additional_packs or {
         additionalPacks or "",
       },
       externalInputs = {},

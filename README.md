@@ -10,6 +10,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 - Query history, comparing the results of two runs
 - Performance summaries of query runs, from their evaluator logs
 - Result browser, paginated and sortable, with results as diagnostics
+- Graph viewer for `@kind graph` results and control flow graphs, drawn as text like `undo-tree-visualize`
 - Alert and location navigation from source buffers
 - Database history per project
 - Query formatting
@@ -22,6 +23,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 
 - [neovim](https://github.com/neovim/neovim)
 - [ugrep](https://github.com/Genivia/ugrep)
+- [graphviz](https://graphviz.org) (optional): to render graphs as images
 
 ## Install
 
@@ -141,6 +143,8 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - database_history.register_last: Register the last database of the project when running a query without one (default: true)
 - panel.highlight_visited: How to highlight a visited location: `"range"`, `"pulse"` or `false` (default: `"range"`)
 - panel.pulse_duration: How long a `"pulse"` lasts in milliseconds (default: 600)
+- graph.format: How graph results are shown at first: `"text"`, `"dot"` or an image format of graphviz (default: `"text"`)
+- graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
 
 eg:
 
@@ -209,6 +213,7 @@ require("codeql").setup {
 - `QL server stop`: Stops the query server associated with the query buffer. A new one will be started upon query evaluation.
 - `QL server clear-cache`: Forgets the cached metadata, definitions and pages of results.
 - `QL ast print`: On a `ql:/` buffer, prints the AST of the current file.
+- `QL view cfg`: On a `ql:/` buffer, shows the control flow graph of the function or toplevel at the cursor in the graph viewer. JavaScript and TypeScript use a printCfg query that comes with codeql.nvim, run with the packs of a query pack you have open, or of the working directory.
 - `QL sarif load <path to SARIF file>`: Loads the issues of a SARIF file. To browse the results, use `QL db set` before.
 - `QL sarif permalink`: Copies a permalink to the current line of a SARIF file.
 - `QL sarif browse`: Open the file in GitHub.
@@ -252,6 +257,32 @@ After running a query or quick evaluating a predicate, results will be rendered 
 - `]a` / `[a`: next / previous alert
 - `]l` / `[l`: next / previous location of the alert
 - `gl`: pick a location of the current page to go to
+
+## Graph Viewer
+
+Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text in a `codeql-graph://` buffer, a node per line:
+
+```
+  x-.  if (x)  a.js:1
+  | |
+  o |  then  a.js:2
+  | |
+  | o  else  a.js:3
+  | |
+  o-'  join  a.js:4
+```
+
+`.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x` and described below the diagram, with its predecessors and successors.
+
+- `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
+- `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
+- `l` / `<C-f>` / `<Right>`, `h` / `<C-b>` / `<Left>`: select another branch of the node it was reached from
+- `<CR>`: visit the location of the node at the cursor, or select the node of a predecessor or successor in the description
+- `g<CR>`: pick a node to visit by its label
+- `<LeftMouse>`: select a node, or visit it when it is selected
+- `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
+- `gr`: redraw
+- `q`: close
 
 ## Language Server Protocol
 

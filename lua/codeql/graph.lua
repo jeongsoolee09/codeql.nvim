@@ -1,0 +1,986 @@
+-- Viewer of the results of `@kind graph` queries, like the CFG of printCfg.
+--
+-- Graphs are drawn as text diagrams like those of undo-tree: one node per
+-- line, with an `o` in the lane of each node and the edges pointing down the
+-- diagram as lanes of `|` between them
+--
+--   o      while (i < n)
+--   |
+--   o-.    if (x)
+--   | |
+--   o |    then
+--   | |
+--   | o    else
+--   | |
+--   o-'    i++  ^ while (i < n)
+--
+-- `.` starts the lane of another successor, `'` ends that of another
+-- predecessor, and edges pointing up the diagram are listed after the label
+-- as `^ LABEL`.  As in the builtin undotree, the rows of lanes between nodes
+-- are virtual lines, so that each line of the buffer is a node.
+--
+-- Dot files of `codeql bqrs interpret` number their nodes from 0, node n of a
+-- graph here is dot node n - 1.
+
+local util = require "codeql.util"
+local config = require "codeql.config"
+local vim = vim
+
+local M = {}
+
+local ns = vim.api.nvim_create_namespace "codeql_graph"
+local details_ns = vim.api.nvim_create_namespace "codeql_graph_details"
+
+-- state of the graph buffers, by buffer number
+local graphs = {}
+
+vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, reverse = true })
+vim.api.nvim_set_hl(0, "CodeqlGraphSelectedLabel", { default = true, bold = true })
+vim.api.nvim_set_hl(0, "CodeqlGraphButton", { default = true, link = "Underlined" })
+
+-- reads the dot string starting at index I of S, after its opening quote,
+-- returns it unescaped and the index of its closing quote
+local function read_string(s, i)
+  local chars = {}
+  while i <= #s do
+    local c = s:sub(i, i)
+    if c == "\\" then
+      table.insert(chars, s:sub(i + 1, i + 1))
+      i = i + 2
+    elseif c == '"' then
+      return table.concat(chars), i
+    else
+      table.insert(chars, c)
+      i = i + 1
+    end
+  end
+end
+
+-- returns the labels of the nodes of the dot source TEXT, by node, or nil
+-- when its nodes aren't numbered from 0
+function M.dot_labels(text)
+  local labels = {}
+  for line in vim.gsplit(text, "\n", { plain = true }) do
+    local id, start = line:match '^ *(%d+)%["label"="()'
+    if id then
+      if tonumber(id) ~= #labels then
+        return nil
+      end
+      table.insert(labels, (read_string(line, start)))
+    end
+  end
+  if #labels > 0 then
+    return labels
+  end
+end
+
+-- returns the edges of the dot source TEXT as { from, to, label } tables,
+-- label is nil when the edge has none
+function M.dot_edges(text)
+  local edges = {}
+  for line in vim.gsplit(text, "\n", { plain = true }) do
+    local from, to, rest = line:match "^ *(%d+) %-> (%d+)()"
+    if from then
+      local start = line:match('^%["label"="()', rest)
+      table.insert(edges, {
+        from = tonumber(from) + 1,
+        to = tonumber(to) + 1,
+        label = start and (read_string(line, start)) or nil,
+      })
+    end
+  end
+  return edges
+end
+
+local function normalize(label)
+  return vim.trim(((label or ""):gsub("%s+", " ")))
+end
+
+-- returns the bqrs location URL as a table with a uri and positions, or nil
+-- when it has no file, URL is either such a table or a string in the
+-- file://PATH:LINE:COLUMN:END-LINE:END-COLUMN form of getURL predicates
+local function location_url(url)
+  if type(url) == "string" then
+    local path, sl, sc, el, ec = url:match "^file://(.+):(%d+):(%d+):(%d+):(%d+)$"
+    url = path
+      and {
+        uri = "file://" .. path,
+        startLine = tonumber(sl),
+        startColumn = tonumber(sc),
+        endLine = tonumber(el),
+        endColumn = tonumber(ec),
+      }
+  end
+  if type(url) == "table" and type(url.uri) == "string" and url.uri:match "^file:///?[^/]" then
+    return url
+  end
+end
+
+-- returns the nodes of the decoded `nodes` result set of graph results, as
+-- { label, url } tables in order of first appearance, url is nil for nodes
+-- without a location
+function M.bqrs_nodes(decoded)
+  local seen, nodes = {}, {}
+  for _, tuple in ipairs(decoded and decoded.tuples or {}) do
+    local entity = tuple[1]
+    local key = type(entity) == "table" and ("id:" .. tostring(entity.id or vim.inspect(entity)))
+      or ("value:" .. tostring(entity))
+    local node = seen[key]
+    if not node then
+      node = {
+        label = type(entity) == "table" and entity.label or tostring(entity),
+        url = type(entity) == "table" and location_url(entity.url) or nil,
+      }
+      seen[key] = node
+      table.insert(nodes, node)
+    end
+    if #tuple == 3 and tuple[2] == "semmle.label" then
+      node.label = tuple[3]
+    end
+  end
+  return nodes
+end
+
+-- returns NODES when they are the nodes of the dot source TEXT in the same
+-- order, as told by their labels, since dot files don't carry locations
+function M.match_nodes(text, nodes)
+  local labels = M.dot_labels(text)
+  if not labels or not nodes or #labels ~= #nodes then
+    return nil
+  end
+  for i, label in ipairs(labels) do
+    if normalize(label) ~= normalize(nodes[i].label) then
+      return nil
+    end
+  end
+  return nodes
+end
+
+local function reversed(list)
+  local result = {}
+  for i = #list, 1, -1 do
+    table.insert(result, list[i])
+  end
+  return result
+end
+
+-- returns the nodes of a graph in the order of its diagram, given the lists
+-- of SUCCESSORS of its nodes: the reverse postorder of a depth-first search
+-- from the nodes without predecessors, then from those left over, so that
+-- most edges point down the diagram, and a node is followed by its first
+-- successor where possible
+function M.order(successors)
+  local count = #successors
+  local visited, is_root = {}, {}
+  for id = 1, count do
+    is_root[id] = true
+  end
+  for id = 1, count do
+    for _, successor in ipairs(successors[id]) do
+      if successor ~= id then
+        is_root[successor] = false
+      end
+    end
+  end
+  local order = {}
+  local function search(roots)
+    local postorder = {}
+    -- visit the roots in reverse so that the first comes first
+    for i = #roots, 1, -1 do
+      local root = roots[i]
+      if not visited[root] then
+        visited[root] = true
+        -- stack of { node, successors left to visit }
+        local stack = { { root, reversed(successors[root]) } }
+        while #stack > 0 do
+          local top = stack[#stack]
+          local index
+          for k, id in ipairs(top[2]) do
+            if not visited[id] then
+              index = k
+              break
+            end
+          end
+          if not index then
+            table.insert(postorder, top[1])
+            table.remove(stack)
+          else
+            local next = top[2][index]
+            top[2] = vim.list_slice(top[2], index + 1)
+            visited[next] = true
+            table.insert(stack, { next, reversed(successors[next]) })
+          end
+        end
+      end
+    end
+    vim.list_extend(order, reversed(postorder))
+  end
+  local roots = {}
+  for id = 1, count do
+    if is_root[id] then
+      table.insert(roots, id)
+    end
+  end
+  search(roots)
+  -- nodes on cycles that can't be reached from those
+  for id = 1, count do
+    if not visited[id] then
+      search { id }
+    end
+  end
+  return order
+end
+
+-- returns the rows of the diagram of a graph, given the lists of SUCCESSORS
+-- of its nodes, as { id, node, link, back } tables: the node drawn in the
+-- row, the diagram of its line, the line of lanes drawn below it, nil for
+-- the last row, and the successors of the node that edges point back up to,
+-- which aren't drawn
+function M.layout(successors)
+  local order = M.order(successors)
+  local position = {}
+  for row, id in ipairs(order) do
+    position[id] = row
+  end
+  -- the target nodes of the edges drawn in each lane, false when free
+  local lanes, n = {}, 0
+  local function diagram(slot)
+    local chars = {}
+    for k = 1, n do
+      chars[k] = slot(k)
+    end
+    return (table.concat(chars, " "):gsub("%s+$", ""))
+  end
+  local rows = {}
+  for _, id in ipairs(order) do
+    local forward, back = {}, {}
+    for _, successor in ipairs(successors[id]) do
+      table.insert(position[successor] > position[id] and forward or back, successor)
+    end
+    local ends, through = {}, {}
+    local column
+    for k = 1, n do
+      if lanes[k] == id then
+        if column then
+          ends[k] = true
+        else
+          column = k
+        end
+      elseif lanes[k] then
+        through[k] = true
+      end
+    end
+    if not column then
+      for k = 1, n do
+        if not lanes[k] then
+          column = k
+          break
+        end
+      end
+    end
+    if not column then
+      n = n + 1
+      column = n
+    end
+    lanes[column] = forward[1] or false
+    for k in pairs(ends) do
+      lanes[k] = false
+    end
+    local starts = {}
+    for i = 2, #forward do
+      local lane
+      for k = column + 1, n do
+        if not lanes[k] and not ends[k] then
+          lane = k
+          break
+        end
+      end
+      if not lane then
+        n = n + 1
+        lane = n
+      end
+      lanes[lane] = forward[i]
+      starts[lane] = true
+    end
+    local low, high = column, column
+    for k in pairs(vim.tbl_extend("force", {}, ends, starts)) do
+      low, high = math.min(low, k), math.max(high, k)
+    end
+    local line = diagram(function(k)
+      if k == column then
+        return "o"
+      elseif through[k] then
+        return "|"
+      elseif ends[k] then
+        return "'"
+      elseif starts[k] then
+        return "."
+      elseif low < k and k < high then
+        return "-"
+      end
+      return " "
+    end)
+    -- join the lanes to the node
+    for k = low, high - 1 do
+      line = line:sub(1, 2 * k - 1) .. "-" .. line:sub(2 * k + 1)
+    end
+    while n > 0 and not lanes[n] do
+      lanes[n] = nil
+      n = n - 1
+    end
+    table.insert(rows, {
+      id = id,
+      node = line,
+      link = diagram(function(k)
+        return lanes[k] and "|" or " "
+      end),
+      back = back,
+    })
+  end
+  if #rows > 0 then
+    rows[#rows].link = nil
+  end
+  return rows
+end
+
+-- returns the diagram of the dot source TEXT, or nil when its nodes aren't
+-- numbered from 0
+function M.graph(text)
+  local labels = M.dot_labels(text)
+  if not labels then
+    return nil
+  end
+  local count = #labels
+  local edges, successors, predecessors = {}, {}, {}
+  for id = 1, count do
+    successors[id], predecessors[id] = {}, {}
+  end
+  for _, edge in ipairs(M.dot_edges(text)) do
+    if edge.from <= count and edge.to <= count then
+      table.insert(edges, edge)
+      if not vim.tbl_contains(successors[edge.from], edge.to) then
+        table.insert(successors[edge.from], edge.to)
+      end
+      if not vim.tbl_contains(predecessors[edge.to], edge.from) then
+        table.insert(predecessors[edge.to], edge.from)
+      end
+    end
+  end
+  local row_of = {}
+  local rows = M.layout(successors)
+  for row, r in ipairs(rows) do
+    row_of[r.id] = row
+  end
+  return {
+    -- dot labels break lines with \n
+    labels = vim.tbl_map(function(label)
+      return vim.trim((label:gsub("\\n", " "):gsub("%s+", " ")))
+    end, labels),
+    edges = edges,
+    successors = successors,
+    predecessors = predecessors,
+    rows = rows,
+    row_of = row_of,
+  }
+end
+
+local function truncate(s, width)
+  if vim.fn.strchars(s) > width then
+    return vim.fn.strcharpart(s, 0, width - 1) .. "…"
+  end
+  return s
+end
+
+local function edge_label(state, from, to)
+  for _, edge in ipairs(state.graph.edges) do
+    if edge.from == from and edge.to == to then
+      return edge.label
+    end
+  end
+end
+
+-- returns the location of node ID of the graph of STATE as FILE:LINE, or nil
+local function location(state, id)
+  local node = state.nodes and state.nodes[id]
+  if not node or not node.url then
+    return nil
+  end
+  local file = vim.fn.fnamemodify(util.uri_to_fname(node.url.uri), ":t")
+  if node.url.startLine and node.url.startLine > 0 then
+    return string.format("%s:%d", file, node.url.startLine)
+  end
+  return file
+end
+
+local function label(state, id, width)
+  local text = state.graph.labels[id]
+  return width and truncate(text, width) or text
+end
+
+local function set_lines(bufnr, start, stop, lines)
+  vim.bo[bufnr].modifiable = true
+  vim.api.nvim_buf_set_lines(bufnr, start, stop, false, lines)
+  vim.bo[bufnr].modifiable = false
+  vim.bo[bufnr].modified = false
+end
+
+local function windows(bufnr)
+  return vim.fn.win_findbuf(bufnr)
+end
+
+local help = "  j/k successor/predecessor   l/h other branch   <CR> visit   g<CR> pick   f format   q quit"
+
+-- writes the description of the selected node below the diagram
+local function render_details(state)
+  local id = state.selected
+  local start = #state.graph.rows
+  local lines = { "", "  " .. label(state, id), "  Location: " .. (location(state, id) or "unknown") }
+  local marks = { { 1, 2, #lines[2], "CodeqlGraphSelectedLabel" } }
+  state.buttons = {}
+  local function list(title, ids, label_of)
+    local line = "  " .. title .. ": "
+    if #ids == 0 then
+      line = line .. "none"
+    end
+    for i, other in ipairs(ids) do
+      if i > 1 then
+        line = line .. ", "
+      end
+      local edge = label_of(other)
+      if edge then
+        local text = "[" .. edge .. "] "
+        table.insert(marks, { #lines, #line, #line + #text, "Comment" })
+        line = line .. text
+      end
+      local text = label(state, other, 40)
+      table.insert(marks, { #lines, #line, #line + #text, "CodeqlGraphButton" })
+      table.insert(state.buttons, { line = start + #lines + 1, from = #line, to = #line + #text, id = other })
+      line = line .. text
+    end
+    table.insert(lines, line)
+  end
+  list("Predecessors", state.graph.predecessors[id], function(other)
+    return edge_label(state, other, id)
+  end)
+  list("Successors", state.graph.successors[id], function(other)
+    return edge_label(state, id, other)
+  end)
+  table.insert(lines, "")
+  table.insert(lines, help)
+  table.insert(marks, { #lines - 1, 0, #help, "Comment" })
+  set_lines(state.bufnr, start, -1, lines)
+  vim.api.nvim_buf_clear_namespace(state.bufnr, details_ns, 0, -1)
+  for _, mark in ipairs(marks) do
+    vim.api.nvim_buf_set_extmark(state.bufnr, details_ns, start + mark[1], mark[2], {
+      end_col = mark[3],
+      hl_group = mark[4],
+    })
+  end
+end
+
+local function set_winbar(state)
+  local text = ""
+  if state.format == "text" and state.selected then
+    local function escape(s)
+      return (s:gsub("%%", "%%%%"))
+    end
+    text = " " .. escape(label(state, state.selected))
+    local loc = location(state, state.selected)
+    if loc then
+      text = text .. "%#Comment#  " .. escape(loc)
+    end
+  end
+  for _, win in ipairs(windows(state.bufnr)) do
+    vim.wo[win][0].winbar = text
+  end
+end
+
+-- selects node ID of the diagram of STATE, reached after the nodes of TRAIL,
+-- most recent first
+local function select(state, id, trail)
+  state.selected, state.trail = id, trail or {}
+  local row = state.graph.row_of[id]
+  local column = state.graph.rows[row].node:find("o", 1, true) + 1
+  if state.mark then
+    vim.api.nvim_buf_del_extmark(state.bufnr, ns, state.mark)
+    vim.api.nvim_buf_del_extmark(state.bufnr, ns, state.label_mark)
+  end
+  state.mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, row - 1, column, {
+    virt_text = { { "x", "CodeqlGraphSelected" } },
+    virt_text_pos = "overlay",
+    priority = 200,
+  })
+  state.label_mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, row - 1, state.label_column, {
+    end_col = state.label_column + #label(state, id, 60),
+    hl_group = "CodeqlGraphSelectedLabel",
+  })
+  render_details(state)
+  set_winbar(state)
+  for _, win in ipairs(windows(state.bufnr)) do
+    vim.api.nvim_win_set_cursor(win, { row, column })
+  end
+end
+
+local function render_text(state)
+  local rows = state.graph.rows
+  local width = 0
+  for _, row in ipairs(rows) do
+    width = math.max(width, #row.node)
+  end
+  state.label_column = 2 + width + 2
+  local lines, tails = {}, {}
+  for i, row in ipairs(rows) do
+    local line = "  " .. row.node .. string.rep(" ", width - #row.node) .. "  " .. label(state, row.id, 60)
+    local tail = #line
+    local loc = location(state, row.id)
+    if loc then
+      line = line .. "  " .. loc
+    end
+    for _, other in ipairs(row.back) do
+      line = line .. "  ^ " .. label(state, other, 30)
+    end
+    lines[i], tails[i] = line, tail
+  end
+  set_lines(state.bufnr, 0, -1, lines)
+  for i, row in ipairs(rows) do
+    if #lines[i] > tails[i] then
+      vim.api.nvim_buf_set_extmark(state.bufnr, ns, i - 1, tails[i], { end_col = #lines[i], hl_group = "Comment" })
+    end
+    if row.link then
+      vim.api.nvim_buf_set_extmark(state.bufnr, ns, i - 1, 0, { virt_lines = { { { "  " .. row.link } } } })
+    end
+  end
+  state.mark = nil
+  select(state, state.selected or rows[1].id, state.trail)
+end
+
+local function image_format()
+  return (config.values.graph or {}).image_format or "svg"
+end
+
+local function formats()
+  local list = { "text", "dot" }
+  if vim.fn.executable "dot" == 1 then
+    table.insert(list, image_format())
+  end
+  return list
+end
+
+local function render_dot(state, note)
+  local lines = vim.fn.readfile(state.dot_path)
+  if note then
+    lines = vim.list_extend({ "// " .. note, "" }, lines)
+  end
+  set_lines(state.bufnr, 0, -1, lines)
+  vim.bo[state.bufnr].syntax = "dot"
+end
+
+local function render_image(state)
+  local format = state.format
+  local output = vim.fn.fnamemodify(state.dot_path, ":r") .. "." .. format
+  render_dot(state, string.format("Rendering %s ...", vim.fn.fnamemodify(output, ":t")))
+  vim.system({ "dot", "-T" .. format, "-o", output, state.dot_path }, { text = true }, function(result)
+    vim.schedule(function()
+      if not vim.api.nvim_buf_is_valid(state.bufnr) or state.format ~= format then
+        return
+      end
+      if result.code ~= 0 then
+        render_dot(state, "Failed to render the graph: " .. vim.trim(result.stderr or ""))
+        return
+      end
+      render_dot(state, string.format("Opened %s in an external viewer", vim.fn.fnamemodify(output, ":t")))
+      vim.ui.open(output)
+    end)
+  end)
+end
+
+-- draws the graph of STATE in its format
+local function render(state)
+  vim.api.nvim_buf_clear_namespace(state.bufnr, ns, 0, -1)
+  vim.api.nvim_buf_clear_namespace(state.bufnr, details_ns, 0, -1)
+  vim.bo[state.bufnr].syntax = ""
+  state.mark = nil
+  if state.format == "text" and not state.graph then
+    state.format = "dot"
+    render_dot(state, "This graph can't be drawn as text, showing the dot file instead.")
+  elseif state.format == "text" then
+    render_text(state)
+  elseif state.format == "dot" then
+    render_dot(state)
+  else
+    render_image(state)
+  end
+  set_winbar(state)
+end
+
+local function current()
+  local state = graphs[vim.api.nvim_get_current_buf()]
+  if not state then
+    util.err_message "Not a CodeQL graph buffer"
+  end
+  return state
+end
+
+local function warn(msg)
+  vim.notify(msg, vim.log.levels.WARN, { title = "CodeQL" })
+end
+
+-- returns the node the selected node was reached from: the previously
+-- selected node if it is a predecessor, or else its first predecessor
+local function parent(state)
+  local predecessors = state.graph.predecessors[state.selected]
+  if vim.tbl_contains(predecessors, state.trail[1]) then
+    return state.trail[1]
+  end
+  return predecessors[1]
+end
+
+local actions = {}
+local pick
+
+-- selects a successor of the selected node, the one below it if any
+function actions.next(state)
+  local id = state.selected
+  local back = state.graph.rows[state.graph.row_of[id]].back
+  local next
+  for _, successor in ipairs(state.graph.successors[id]) do
+    if not vim.tbl_contains(back, successor) then
+      next = successor
+      break
+    end
+  end
+  next = next or state.graph.successors[id][1]
+  if not next then
+    return warn "This node has no successors"
+  end
+  select(state, next, vim.list_extend({ id }, state.trail))
+end
+
+-- selects the node the selected node was reached from
+function actions.previous(state)
+  local id = parent(state)
+  if not id then
+    return warn "This node has no predecessors"
+  end
+  select(state, id, id == state.trail[1] and vim.list_slice(state.trail, 2) or {})
+end
+
+-- selects the branch DELTA branches away from the selected node, among the
+-- successors of the node it was reached from
+local function switch(state, delta)
+  local from = parent(state)
+  if not from then
+    return warn "This node has no other branches"
+  end
+  local siblings = state.graph.successors[from]
+  local index
+  for i, id in ipairs(siblings) do
+    if id == state.selected then
+      index = i
+    end
+  end
+  local next = siblings[index + delta]
+  if not next then
+    return warn "No other branch in that direction"
+  end
+  select(state, next, from == state.trail[1] and state.trail or { from })
+end
+
+function actions.forward(state)
+  switch(state, 1)
+end
+
+function actions.backward(state)
+  switch(state, -1)
+end
+
+-- returns the window to show the nodes of the graph of STATE in: the
+-- previous window or another one of the tab, or else a new one
+local function source_window(state)
+  local candidates = { vim.fn.win_getid(vim.fn.winnr "#") }
+  vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
+  for _, win in ipairs(candidates) do
+    if
+      win ~= 0
+      and vim.api.nvim_win_get_buf(win) ~= state.bufnr
+      and vim.api.nvim_win_get_config(win).relative == ""
+      and not vim.tbl_contains({ "codeql_panel", "codeql_performance" }, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
+    then
+      return win
+    end
+  end
+  vim.cmd "aboveleft vsplit"
+  local win = vim.api.nvim_get_current_win()
+  vim.cmd.wincmd "p"
+  return win
+end
+
+-- visits the location of node ID of the graph of STATE
+local function visit(state, id)
+  local node = state.nodes and state.nodes[id]
+  if not state.nodes then
+    return warn "The node locations of this graph are unknown"
+  elseif not node.url then
+    return warn(string.format("Node %s has no location", label(state, id)))
+  end
+  -- bqrs end columns are inclusive, panel nodes use exclusive ones
+  local url = vim.deepcopy(node.url)
+  if url.endColumn then
+    url.endColumn = url.endColumn + 1
+  end
+  require("codeql.panel").jump_to_node({
+    label = node.label,
+    filename = util.uri_to_fname(url.uri),
+    line = url.startLine,
+    url = url,
+    visitable = true,
+  }, { target_winid = source_window(state) })
+end
+
+-- returns the button of the details below the diagram at LINE and byte
+-- COLUMN, both 1-based
+local function button_at(state, line, column)
+  for _, button in ipairs(state.buttons or {}) do
+    if button.line == line and column > button.from and column <= button.to then
+      return button
+    end
+  end
+end
+
+-- visits the node at the cursor, or pushes the button of the details there
+function actions.visit(state)
+  if state.format ~= "text" then
+    return pick(state)
+  end
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local button = button_at(state, cursor[1], cursor[2] + 1)
+  if button then
+    return select(state, button.id)
+  end
+  local row = state.graph.rows[cursor[1]]
+  visit(state, row and row.id or state.selected)
+end
+
+-- picks a node by its label and visits it
+pick = function(state)
+  if not state.nodes then
+    return warn "The node locations of this graph are unknown"
+  end
+  local ids = {}
+  for id, node in ipairs(state.nodes) do
+    if node.url then
+      table.insert(ids, id)
+    end
+  end
+  vim.ui.select(ids, {
+    prompt = "Visit node",
+    format_item = function(id)
+      local loc = location(state, id)
+      return normalize(state.nodes[id].label) .. (loc and ("  " .. loc) or "")
+    end,
+  }, function(id)
+    if id then
+      if state.format == "text" and state.graph then
+        select(state, id, { state.selected })
+      end
+      visit(state, id)
+    end
+  end)
+end
+
+actions.pick = pick
+
+-- cycles the format the graph is shown in
+function actions.cycle_format(state)
+  local list = formats()
+  local index = 0
+  for i, format in ipairs(list) do
+    if format == state.format then
+      index = i
+    end
+  end
+  state.format = list[index % #list + 1]
+  render(state)
+end
+
+-- reads the dot file again and draws the graph
+function actions.refresh(state)
+  local text = table.concat(vim.fn.readfile(state.dot_path), "\n")
+  state.graph = M.graph(text)
+  if state.nodes then
+    state.nodes = M.match_nodes(text, state.nodes)
+  end
+  if state.graph and not state.graph.row_of[state.selected or 0] then
+    state.selected, state.trail = nil, {}
+  end
+  render(state)
+end
+
+-- the node of the diagram clicked selects it, and visits it when it is
+-- already selected
+function actions.click(state)
+  local pos = vim.fn.getmousepos()
+  if state.format ~= "text" or pos.winid == 0 or vim.api.nvim_win_get_buf(pos.winid) ~= state.bufnr then
+    return false
+  end
+  vim.api.nvim_set_current_win(pos.winid)
+  local row = state.graph.rows[pos.line]
+  if row then
+    if row.id == state.selected then
+      visit(state, row.id)
+    else
+      select(state, row.id, vim.list_extend({ state.selected }, state.trail))
+    end
+    return true
+  end
+  local button = button_at(state, pos.line, pos.column)
+  if button then
+    select(state, button.id)
+    return true
+  end
+  return false
+end
+
+-- runs ACTION on the graph of the current buffer
+function M.act(action)
+  local state = current()
+  if state then
+    actions[action](state)
+  end
+end
+
+-- keys moving through the diagram, which move as usual in the dot source
+local motions = {
+  next = { "j", "n", "<C-n>", "<Down>" },
+  previous = { "k", "p", "<C-p>", "<Up>" },
+  forward = { "l", "<C-f>", "<Right>" },
+  backward = { "h", "<C-b>", "<Left>" },
+}
+
+local function set_keymaps(bufnr)
+  local function map(lhs, fn, desc, opts)
+    vim.keymap.set("n", lhs, fn, vim.tbl_extend("force", { buffer = bufnr, nowait = true, desc = desc }, opts or {}))
+  end
+  for action, keys in pairs(motions) do
+    for _, key in ipairs(keys) do
+      map(key, function()
+        local state = graphs[bufnr]
+        if state and state.format == "text" then
+          return string.format("<Cmd>lua require('codeql.graph').act('%s')<CR>", action)
+        end
+        return key
+      end, "graph: " .. action, { expr = true })
+    end
+  end
+  map("<CR>", function()
+    M.act "visit"
+  end, "graph: visit node")
+  map("g<CR>", function()
+    M.act "pick"
+  end, "graph: pick a node to visit")
+  map("<LeftMouse>", function()
+    local state = graphs[bufnr]
+    if state and actions.click(state) then
+      return "<Ignore>"
+    end
+    return "<LeftMouse>"
+  end, "graph: select or visit node", { expr = true })
+  map("f", function()
+    M.act "cycle_format"
+  end, "graph: cycle format")
+  map("gr", function()
+    M.act "refresh"
+  end, "graph: redraw")
+  map("q", function()
+    if #vim.api.nvim_tabpage_list_wins(0) > 1 then
+      vim.cmd.close()
+    else
+      vim.cmd.bdelete()
+    end
+  end, "graph: quit")
+end
+
+-- the buffer showing the graph of the dot file at DOT_PATH
+local function graph_buffer(dot_path)
+  local name = "codeql-graph://" .. vim.fn.fnamemodify(dot_path, ":t:r")
+  local bufnr = vim.fn.bufnr("^" .. name .. "$")
+  if bufnr ~= -1 and graphs[bufnr] then
+    return bufnr
+  end
+  bufnr = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(bufnr, name)
+  vim.bo[bufnr].bufhidden = "wipe"
+  vim.bo[bufnr].modifiable = false
+  vim.bo[bufnr].filetype = "codeql_graph"
+  set_keymaps(bufnr)
+  local group = vim.api.nvim_create_augroup("codeql_graph_" .. bufnr, {})
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      local state = graphs[bufnr]
+      if not state or state.format ~= "text" or not state.graph then
+        return
+      end
+      -- moving to another node selects it, like visiting it from the selected one
+      local row = state.graph.rows[vim.api.nvim_win_get_cursor(0)[1]]
+      if row and row.id ~= state.selected then
+        select(state, row.id, vim.list_extend({ state.selected }, state.trail))
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      if graphs[bufnr] then
+        set_winbar(graphs[bufnr])
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = group,
+    buffer = bufnr,
+    callback = function()
+      graphs[bufnr] = nil
+      vim.api.nvim_del_augroup_by_id(group)
+    end,
+  })
+  return bufnr
+end
+
+-- shows the graph of the dot file at DOT_PATH, with the NODES of the `nodes`
+-- result set of the graph results, see `M.bqrs_nodes`, in a window
+function M.open(dot_path, nodes)
+  local bufnr = graph_buffer(dot_path)
+  local text = table.concat(vim.fn.readfile(dot_path), "\n")
+  local format = (config.values.graph or {}).format or "text"
+  if not vim.tbl_contains(formats(), format) then
+    format = "text"
+  end
+  local state = {
+    bufnr = bufnr,
+    dot_path = dot_path,
+    graph = M.graph(text),
+    nodes = nodes and M.match_nodes(text, nodes),
+    format = format,
+    trail = {},
+  }
+  graphs[bufnr] = state
+  local win = windows(bufnr)[1]
+  if win then
+    vim.api.nvim_set_current_win(win)
+  else
+    vim.cmd "botright vsplit"
+    vim.api.nvim_win_set_buf(0, bufnr)
+  end
+  render(state)
+  return bufnr
+end
+
+-- the state of the graph buffer BUFNR, for tests
+function M._state(bufnr)
+  return graphs[bufnr]
+end
+
+return M
