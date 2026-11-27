@@ -182,6 +182,7 @@ local function print_tree_node(bufnr, node, indent_level)
   hl[mark_hl_name] = { { 0, string.len(mark) } }
 
   -- text
+  local label_start
   if node.filename then
     local location = get_node_location(node)
     text = string.format("%s%s - %s", mark, location, node.label)
@@ -190,14 +191,27 @@ local function print_tree_node(bufnr, node, indent_level)
 
     hl["CodeqlPanelFile"] = { { string.len(mark), sep_index } }
     hl["CodeqlPanelSeparator"] = { { sep_index, sep_index + 2 } }
+    label_start = sep_index + 2
   else
     text = mark .. "[" .. node.label .. "]"
+    label_start = #mark + 1
+  end
+
+  -- the links of a message to its related locations, see `sarif.parse_message`
+  local links
+  for _, link in ipairs(node.links or {}) do
+    links = links or {}
+    local from, to = label_start + link.from, label_start + link.to
+    table.insert(links, { from = from, to = to, node = link.node })
+    hl["CodeqlPanelLink"] = hl["CodeqlPanelLink"] or {}
+    table.insert(hl["CodeqlPanelLink"], { from, to })
   end
   print_to_panel(bufnr, text, hl)
 
   register(bufnr, {
     kind = "node",
     obj = node,
+    links = links,
   })
   util.debug("Exiting panel.print_tree_node()", { start_time = start_time })
 end
@@ -870,6 +884,13 @@ local function get_current_node()
     node = entry.obj.node
   elseif entry.kind == "node" then
     node = entry.obj
+    -- or the related location of a link of its message
+    local column = vim.api.nvim_win_get_cursor(0)[2]
+    for _, link in ipairs(entry.links or {}) do
+      if link.from <= column and column < link.to then
+        node = link.node
+      end
+    end
   elseif entry.kind == "row" then
     node = get_column_at_cursor(entry.obj)
   end

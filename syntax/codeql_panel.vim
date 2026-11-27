@@ -22,5 +22,6 @@ highlight default link CodeqlPanelType                 Title
 highlight default link CodeqlPanelBracket              String
 highlight default link CodeqlPanelFile                 NonText
 highlight default link CodeqlPanelSeparator            Function
+highlight default link CodeqlPanelLink                 Underlined
 
 let b:current_syntax = "codeql_panel"
