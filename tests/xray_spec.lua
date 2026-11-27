@@ -168,24 +168,48 @@ describe("xray dumps", function()
   end)
 end)
 
+-- the x-ray of Deep.ql with a view of each of KINDS, windows left to right
+local function open_xray(kinds)
+  vim.cmd "silent! only | enew"
+  local src = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_name(src, vim.fn.tempname() .. "/Deep.ql")
+  vim.api.nvim_buf_set_lines(src, 0, -1, false, source)
+  local state = xray.attach(src, kinds)
+  for _, view in ipairs(state.views) do
+    vim.cmd "rightbelow vsplit"
+    vim.api.nvim_win_set_buf(0, view.buf)
+  end
+  vim.cmd "1wincmd w"
+  xray.show(state, {
+    success = true,
+    DIL = dil,
+    RA = ra,
+    messages = { { severity = "WARNING", message = "unused predicate 'unused'" } },
+  })
+  return state, src
+end
+
+local function marks(bufnr, name)
+  local out = {}
+  for _, m in
+    ipairs(vim.api.nvim_buf_get_extmarks(bufnr, vim.api.nvim_create_namespace(name), 0, -1, { details = true }))
+  do
+    local d = m[4]
+    table.insert(
+      out,
+      d.hl_group and string.format("%d-%d %s", m[2], d.end_row - 1, d.hl_group)
+        or string.format("%d %s", m[2], d.virt_text[1][1])
+    )
+  end
+  return out
+end
+
 describe("xray buffers", function()
-  local state, src
+  local state, src, buf
 
   before_each(function()
-    vim.cmd "silent! only | enew"
-    src = vim.api.nvim_get_current_buf()
-    vim.api.nvim_buf_set_name(src, vim.fn.tempname() .. "/Deep.ql")
-    vim.api.nvim_buf_set_lines(src, 0, -1, false, source)
-    state = xray.attach(src)
-    vim.cmd "rightbelow vsplit"
-    vim.api.nvim_win_set_buf(0, state.buf)
-    vim.cmd "wincmd h"
-    xray.show(state, {
-      success = true,
-      DIL = dil,
-      RA = ra,
-      messages = { { severity = "WARNING", message = "unused predicate 'unused'" } },
-    })
+    state, src = open_xray { "DIL" }
+    buf = state.views[1].buf
   end)
 
   after_each(function()
@@ -193,23 +217,8 @@ describe("xray buffers", function()
     vim.cmd("bwipeout! " .. src)
   end)
 
-  local function marks(bufnr, name)
-    local out = {}
-    for _, m in
-      ipairs(vim.api.nvim_buf_get_extmarks(bufnr, vim.api.nvim_create_namespace(name), 0, -1, { details = true }))
-    do
-      local d = m[4]
-      table.insert(
-        out,
-        d.hl_group and string.format("%d-%d %s", m[2], d.end_row - 1, d.hl_group)
-          or string.format("%d %s", m[2], d.virt_text[1][1])
-      )
-    end
-    return out
-  end
-
   local function lines()
-    return vim.api.nvim_buf_get_lines(state.buf, 0, -1, false)
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   end
 
   it("shows only the code of the query, colored like its definitions", function()
@@ -227,7 +236,7 @@ describe("xray buffers", function()
       "  `Deep::Inner::big/2#0154355b`(b, n)",
       "}",
     }, lines())
-    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(state.buf, "codeql_xray"))
+    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(buf, "codeql_xray"))
     local src_marks = marks(src, "codeql_xray")
     -- big has DIL, lines has only RA, and both keep their colors in either
     assert.is_true(vim.tbl_contains(src_marks, "4-5 CodeqlXray1"))
@@ -246,12 +255,12 @@ describe("xray buffers", function()
   it("highlights the code of the definition at the cursor, and the other way around", function()
     vim.api.nvim_win_set_cursor(0, { 25, 0 })
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
-    assert.are.same({ "8-11 CodeqlXrayActive" }, marks(state.buf, "codeql_xray_active"))
+    assert.are.same({ "8-11 CodeqlXrayActive" }, marks(buf, "codeql_xray_active"))
     assert.are.same({ "23-25 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
 
     vim.cmd "wincmd l"
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
-    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = state.buf })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = buf })
     assert.are.same({ "4-5 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
     vim.api.nvim_feedkeys(vim.keycode "<CR>", "x", false)
     assert.are.equal(src, vim.api.nvim_get_current_buf())
@@ -262,7 +271,7 @@ describe("xray buffers", function()
     vim.cmd "wincmd l"
     vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
     assert.are.equal("EVALUATE RECURSIVE LAYER:", lines()[1])
-    assert.are.equal("RA", state.kind)
+    assert.are.equal("RA", state.views[1].kind)
     -- the previous iteration of a recursive relation is the relation
     vim.api.nvim_win_set_cursor(0, { 8, 30 })
     vim.api.nvim_feedkeys("gd", "x", false)
@@ -273,7 +282,7 @@ describe("xray buffers", function()
     local row = vim.api.nvim_win_get_cursor(0)[1]
     assert.are.same({ "overlayLocal", "`Lib::helper/1#11`(int x)" }, vim.list_slice(lines(), row, row + 1))
     -- peeked blocks have no definition in the query
-    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(state.buf, "codeql_xray"))
+    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(buf, "codeql_xray"))
   end)
 
   it("follows the definitions as the query is edited", function()
@@ -290,5 +299,72 @@ describe("xray buffers", function()
       },
     })
     assert.are.same({ "-- Deep.ql doesn't compile", "error:24:6: could not resolve type Bigg" }, lines())
+  end)
+end)
+
+describe("xray columns", function()
+  local state, src, dil_view, ra_view
+
+  before_each(function()
+    state, src = open_xray { "DIL", "RA" }
+    dil_view, ra_view = state.views[1], state.views[2]
+  end)
+
+  after_each(function()
+    xray.close(src)
+    vim.cmd("bwipeout! " .. src)
+  end)
+
+  it("tells which dumps a definition has no code in", function()
+    local src_marks = marks(src, "codeql_xray")
+    assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined"))
+    assert.is_true(vim.tbl_contains(src_marks, "21 no DIL or RA: unused"))
+    -- the class has RA through lines, but no DIL
+    assert.is_true(vim.tbl_contains(src_marks, "7 no DIL: inlined"))
+  end)
+
+  it("highlights the definition at the cursor in the query and both dumps", function()
+    vim.api.nvim_win_set_cursor(0, { 25, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.same({ "8-11 CodeqlXrayActive" }, marks(dil_view.buf, "codeql_xray_active"))
+    assert.are.same({ "10-13 CodeqlXrayActive" }, marks(ra_view.buf, "codeql_xray_active"))
+
+    vim.cmd "2wincmd w"
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
+    assert.are.same({ "4-5 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
+    -- big is inlined into the RA of lines
+    assert.are.same({}, marks(ra_view.buf, "codeql_xray_active"))
+  end)
+
+  it("scrolls the other dumps to the definition at the cursor", function()
+    local win = vim.fn.bufwinid(ra_view.buf)
+    -- a short RA window, showing its first lines
+    vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, { win = win, split = "below" })
+    vim.api.nvim_win_set_height(win, 3)
+    vim.api.nvim_win_set_cursor(win, { 1, 0 })
+    assert.are.equal(1, vim.fn.line("w0", win))
+    vim.api.nvim_win_set_cursor(0, { 25, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.equal(11, vim.fn.line("w0", win))
+  end)
+
+  it("goes to the code of the same definition in the other dump", function()
+    vim.cmd "2wincmd w"
+    vim.api.nvim_win_set_cursor(0, { 10, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal(ra_view.buf, vim.api.nvim_get_current_buf())
+    assert.are.same({ 11, 0 }, vim.api.nvim_win_get_cursor(0))
+    assert.are.equal("DIL", dil_view.kind)
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal(dil_view.buf, vim.api.nvim_get_current_buf())
+    assert.are.same({ 9, 0 }, vim.api.nvim_win_get_cursor(0))
+  end)
+
+  it("keeps the other view when one is closed", function()
+    vim.cmd("bwipeout " .. ra_view.buf)
+    assert.are.same({ dil_view }, state.views)
+    assert.are.equal(state, xray.get(src))
   end)
 end)

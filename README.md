@@ -151,7 +151,8 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.ast_sync: Select the node at the cursor of the source of an AST graph (default: `true`)
 - xref.resolve_on_visit: Resolve the definitions and references of a `ql:/` file as soon as it is opened, rather than when first looked up (default: `false`)
 - xref.timeout: Milliseconds `gd` and `gr` wait for definitions or references to be resolved (default: `120000`)
-- xray.kind: What the query x-ray shows at first: `"DIL"` or `"RA"` (default: `"DIL"`)
+- xray.layout: How the query x-ray shows the dumps: `"columns"`, the query, its DIL and its RA side by side, or `"single"`, one dump beside the query (default: `"columns"`)
+- xray.kind: The dump of the column beside the query, or the one shown at first in the single layout: `"DIL"` or `"RA"` (default: `"DIL"`)
 
 eg:
 
@@ -315,11 +316,11 @@ While an AST graph is shown, moving the cursor in its source file selects the in
 
 ## Query X-Ray
 
-`QL query xray` compiles the query with `codeql query compile --dump-dil --dump-ra` and shows beside it, like [Compiler Explorer](https://godbolt.org), the optimized DIL or RA of the predicates, classes and select clause of the query, without the ones of the libraries. Each definition and its code have the same background color, `CodeqlXray1` to `CodeqlXray6`. Moving the cursor over either highlights both with `CodeqlXrayActive`, scrolling the other into view. A definition the compiler inlined, or dropped for being unused, has no code and is marked so at the end of its line. Writing the query compiles it again.
+`QL query xray` compiles the query with `codeql query compile --dump-dil --dump-ra` and shows beside it, like [Compiler Explorer](https://godbolt.org), the optimized DIL and RA of the predicates, classes and select clause of the query, without the ones of the libraries, in three columns: the query, its DIL and its RA. With `xray.layout = "single"`, one column shows either dump. Each definition and its code have the same background color, `CodeqlXray1` to `CodeqlXray6`. Moving the cursor over any of them highlights the definition and its code in all of them with `CodeqlXrayActive`, scrolling the others into view. A definition the compiler inlined, or dropped for being unused, is marked at the end of its line with the dumps it has no code in, like `no DIL: inlined` or `no DIL or RA: unused`. Writing the query compiles it again.
 
 In the x-ray:
 
-- `<Tab>`: toggle DIL and RA
+- `<Tab>`: go to the other column at the code of the same definition, or toggle DIL and RA in the single layout
 - `<CR>`: go to the definition of the block at the cursor
 - `gd`: go to the block of the relation at the cursor, showing a relation of the libraries below the others
 - `]]`, `[[`: go to the next or previous block
