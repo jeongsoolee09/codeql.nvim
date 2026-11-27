@@ -195,6 +195,11 @@ function M.load_raw_results(path)
 end
 
 function M.load_sarif_results(path)
+  path = vim.fn.expand(path)
+  if not util.is_file(path) then
+    util.err_message("Cannot find " .. path)
+    return
+  end
   local conf = config.values
   local issues = sarif.process_sarif {
     path = path,
