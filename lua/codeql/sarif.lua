@@ -26,6 +26,105 @@ local M = {}
 ---- startColumn: start column number of the node
 ---- endColumn: end column number of the node
 
+-- removes the escapes of [, ] and \ from TEXT, and puts it on a single line
+local function plain(text)
+  text = text:gsub("[ \t]*\r?\n[ \t]*", " ")
+  return (text:gsub("\\([%[%]\\])", "%1"))
+end
+
+-- splits the SARIF MESSAGE into its text, with its [text](id) links
+-- swapped for their text, and those links, as { from, to, id } byte ranges
+-- of the text from 0, without `to`.  Brackets and backslashes are escaped
+-- with a backslash, so only an unescaped [ starts a link.
+function M.parse_message(message)
+  local parts, links, length = {}, {}, 0
+  local function add(text, id)
+    text = plain(text)
+    if id then
+      table.insert(links, { from = length, to = length + #text, id = id })
+    end
+    table.insert(parts, text)
+    length = length + #text
+  end
+  local i, start = 1, 1
+  while i <= #message do
+    local char = message:sub(i, i)
+    if char == "\\" then
+      i = i + 2
+    elseif char == "[" then
+      -- the link text has escaped characters or none of [, ] and \
+      local j = i + 1
+      while j <= #message and not message:sub(j, j):match "[%[%]\\]" do
+        j = j + 1
+      end
+      while message:sub(j, j) == "\\" and message:sub(j + 1, j + 1):match "[%[%]\\]" do
+        j = j + 2
+        while j <= #message and not message:sub(j, j):match "[%[%]\\]" do
+          j = j + 1
+        end
+      end
+      local id = message:sub(j, j) == "]" and message:match("^%((%d+)%)", j + 1)
+      if id then
+        add(message:sub(start, i - 1))
+        add(message:sub(i + 1, j - 1), tonumber(id))
+        i = j + #id + 3
+        start = i
+      else
+        i = i + 1
+      end
+    else
+      i = i + 1
+    end
+  end
+  add(message:sub(start))
+  return table.concat(parts), links
+end
+
+-- the node of each related location of the SARIF RESULT, by its id
+local function related_nodes(result, versionControlProvenance)
+  local related = {}
+  for _, l in ipairs(result.relatedLocations or {}) do
+    local region = l.physicalLocation and l.physicalLocation.region
+    if l.id and region and region.startLine then
+      local uri = l.physicalLocation.artifactLocation.uri
+      local uriBaseId = l.physicalLocation.artifactLocation.uriBaseId
+      if uriBaseId then
+        uri = string.format("file:%s/%s", uriBaseId, uri)
+      end
+      related[l.id] = {
+        label = l.message and plain(l.message.text) or "",
+        mark = "→",
+        filename = util.uri_to_fname(uri) or uri,
+        line = region.startLine,
+        visitable = true,
+        versionControlProvenance = versionControlProvenance,
+        url = {
+          uri = uri,
+          startLine = region.startLine,
+          endLine = region.endLine or region.startLine,
+          startColumn = region.startColumn or -1,
+          endColumn = region.endColumn or -1,
+        },
+      }
+    end
+  end
+  return related
+end
+
+-- NODE with its label set to the SARIF MESSAGE, its links going to the
+-- RELATED nodes, see `M.parse_message`
+local function with_message(node, message, related)
+  local links
+  node.label, links = M.parse_message(message)
+  for _, link in ipairs(links) do
+    if related[link.id] then
+      node.links = node.links or {}
+      table.insert(node.links, { from = link.from, to = link.to, node = related[link.id] })
+    end
+  end
+  return node
+end
+
 -- OPTS.path is the SARIF file, or OPTS.decoded its already decoded contents,
 -- and OPTS.results the results to process, all of them by default
 function M.process_sarif(opts)
@@ -70,6 +169,7 @@ function M.process_sarif(opts)
   for i, r in ipairs(results) do
     local message = r.message.text
     local query_id = r.ruleId
+    local related = related_nodes(r, versionControlProvenance)
 
     if r.codeFlows == nil then
       -- results with NO codeFlows
@@ -121,6 +221,8 @@ function M.process_sarif(opts)
             endColumn = region and region.endColumn or -1,
           },
         }
+
+        with_message(node, label, related)
 
         -- check if the SARIF file contains source code snippets
         if l.physicalLocation.contextRegion and l.physicalLocation.contextRegion.snippet then
@@ -243,14 +345,13 @@ function M.process_sarif(opts)
               paths[key] = {}
             end
             local _path = paths[key]
-            local message_node = {
-              label = string.gsub(string.gsub(r.message.text, "\n", " "), "\\", ""),
+            local message_node = with_message({
               mark = "≔",
               filename = nil,
               line = nil,
               visitable = false,
               url = nil,
-            }
+            }, r.message.text, related)
             table.insert(nodes, message_node)
             table.insert(_path, nodes)
             paths[key] = _path
