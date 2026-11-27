@@ -56,4 +56,55 @@ describe("the AST viewer", function()
     assert.equals(source, vim.api.nvim_get_current_buf())
     assert.equals(1, #vim.fn.win_findbuf(display))
   end)
+
+  describe("visiting nodes", function()
+    local source_win, display, notified
+
+    local function node(label, line, column)
+      return { label = label, location = { startLine = line, startColumn = column, endLine = line, endColumn = column } }
+    end
+
+    before_each(function()
+      vim.api.nvim_buf_set_lines(source, 0, -1, false, { "", 'require("./commands.js");' })
+      source_win = vim.api.nvim_get_current_win()
+      display = ast.open(source)
+      vim.bo[display].modifiable = true
+      vim.api.nvim_buf_set_lines(display, 0, -1, false, { "a", "b", "c" })
+      ast._entries[source].tree2buf =
+        { node("[VarRef] require", 2, 1), node("(Arguments)", 0, 0), node("[Literal]", 2, 9) }
+      vim.api.nvim_set_current_win(vim.fn.win_findbuf(display)[1])
+      notified = nil
+      vim.notify = function(msg, level)
+        notified = { msg, level }
+      end
+    end)
+
+    after_each(function()
+      vim.notify = vim.api.nvim_notify
+    end)
+
+    it("puts the cursor on the node's first character", function()
+      vim.api.nvim_win_set_cursor(0, { 3, 0 })
+      ast.goto_node(source)
+      assert.equals(source_win, vim.api.nvim_get_current_win())
+      assert.same({ 2, 8 }, vim.api.nvim_win_get_cursor(source_win))
+    end)
+
+    it("says so when a node has no location", function()
+      vim.api.nvim_win_set_cursor(source_win, { 2, 3 })
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      ast.goto_node(source)
+      assert.same({ "Node (Arguments) has no location", vim.log.levels.ERROR }, notified)
+      assert.same({ 2, 3 }, vim.api.nvim_win_get_cursor(source_win))
+    end)
+
+    it("follows the node at point in the source", function()
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      ast.highlight_node(source)
+      assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(source_win))
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      ast.highlight_node(source)
+      assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(source_win))
+    end)
+  end)
 end)

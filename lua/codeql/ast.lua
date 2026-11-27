@@ -269,20 +269,27 @@ function M.highlight_node(bufnr)
   )
 
   util.for_each_buf_window(bufnr, function(window)
-    pcall(vim.api.nvim_win_set_cursor, window, { start_row, start_col })
+    pcall(vim.api.nvim_win_set_cursor, window, { start_row, math.max(0, start_col - 1) })
   end)
 end
 
 function M.goto_node(bufnr)
   local line = vim.fn.line "."
   local node = M._entries[bufnr].tree2buf[line]
+  if not node then
+    return
+  end
   local loc = node.location
+  if loc.startLine < 1 then
+    util.err_message(string.format("Node %s has no location", node.label))
+    return
+  end
 
   local bufwin = vim.fn.win_findbuf(bufnr)[1]
   if bufwin then
     vim.api.nvim_set_current_win(bufwin)
     M.clear_highlights(bufnr)
-    vim.api.nvim_win_set_cursor(bufwin, { loc.startLine, loc.startColumn })
+    vim.api.nvim_win_set_cursor(bufwin, { loc.startLine, math.max(0, loc.startColumn - 1) })
   end
 end
 
