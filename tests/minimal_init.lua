@@ -11,5 +11,7 @@ vim.opt.runtimepath:prepend(nui)
 vim.opt.runtimepath:prepend(telescope)
 vim.opt.runtimepath:prepend(root)
 vim.opt.swapfile = false
+-- leave the ShaDa file of the user alone, which tests running at once share
+vim.opt.shadafile = "NONE"
 vim.cmd "runtime plugin/plenary.vim"
 require("codeql.config").setup {}
