@@ -80,6 +80,16 @@ local function setup_buf(for_buf)
   vim.cmd(string.format([[autocmd BufLeave <buffer=%d> lua require'codeql.ast'.clear_highlights(%d)]], buf, for_buf))
   vim.cmd(string.format([[autocmd BufWinEnter <buffer=%d> lua require'codeql.ast'.update(%d)]], buf, for_buf))
   vim.cmd "augroup END"
+  -- for the AST in whichever window shows it, not the other buffers there
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = string.format("CodeQLAST_%d", buf),
+    buffer = buf,
+    callback = function()
+      for _, option in ipairs { "spell", "number", "relativenumber", "cursorline" } do
+        vim.wo[0][0][option] = false
+      end
+    end,
+  })
 
   vim.api.nvim_buf_set_keymap(
     buf,
@@ -282,13 +292,14 @@ function M.open(bufnr)
   local current_window = vim.api.nvim_get_current_win()
 
   M._entries[bufnr].display_bufnr = display_buf
-  vim.cmd "vsplit"
-  vim.cmd(string.format("buffer %d", display_buf))
-
-  vim.api.nvim_win_set_option(0, "spell", false)
-  vim.api.nvim_win_set_option(0, "number", false)
-  vim.api.nvim_win_set_option(0, "relativenumber", false)
-  vim.api.nvim_win_set_option(0, "cursorline", false)
+  -- like Emacs' `switch-to-buffer-other-window', so that the source stays
+  -- beside its AST
+  local win = vim.fn.win_findbuf(display_buf)[1] or util.other_window(display_buf, current_window)
+  if not win then
+    vim.cmd "vsplit"
+    win = vim.api.nvim_get_current_win()
+  end
+  vim.api.nvim_win_set_buf(win, display_buf)
 
   vim.api.nvim_set_current_win(current_window)
 

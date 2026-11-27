@@ -850,28 +850,10 @@ local function show(win, row, column, to)
   end)
 end
 
--- returns the previous window or else another one of the tab that is not
--- EXCEPT and not showing BUFNR, the panel or a float
-local function other_window(bufnr, except)
-  local candidates = { vim.fn.win_getid(vim.fn.winnr "#") }
-  vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
-  for _, win in ipairs(candidates) do
-    if
-      win ~= 0
-      and win ~= except
-      and vim.api.nvim_win_get_buf(win) ~= bufnr
-      and vim.api.nvim_win_get_config(win).relative == ""
-      and not vim.tbl_contains({ "codeql_panel", "codeql_performance" }, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
-    then
-      return win
-    end
-  end
-end
-
 -- returns the window to show the nodes of the graph of STATE in, see
--- `other_window', or else a new one
+-- `util.other_window', or else a new one
 local function source_window(state)
-  local win = other_window(state.bufnr)
+  local win = util.other_window(state.bufnr)
   if win then
     return win
   end
@@ -1684,7 +1666,7 @@ function M.open(dot_path, nodes, opts)
   else
     -- like Emacs' `switch-to-buffer-other-window', so that what the graph
     -- was opened from stays beside it
-    win = other_window(bufnr, vim.api.nvim_get_current_win())
+    win = util.other_window(bufnr, vim.api.nvim_get_current_win())
     if win then
       vim.api.nvim_set_current_win(win)
       -- what `q` shows again, unless the window already shows a graph
