@@ -200,6 +200,13 @@ function M.run_query()
 end
 
 function M.query(quick_eval, position, extra)
+  -- quick evaluation works in libraries too
+  local ext = vim.fn.expand "%:e"
+  if ext ~= "ql" and ext ~= "qll" then
+    util.err_message "Not a QL buffer"
+    return
+  end
+
   local db = config.database
   if not db or not db.path then
     local conf = config.values.database_history
