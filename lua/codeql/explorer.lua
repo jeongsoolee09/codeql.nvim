@@ -82,6 +82,21 @@ M.create_nodes = function(source_items, level)
   return nodes
 end
 
+-- the window to show files in, picked with window-picker when it is
+-- installed, else the previous or another window, else a new one
+local function target_window(bufnr)
+  local ok, picker = pcall(require, "window-picker")
+  if ok then
+    return picker.pick_window()
+  end
+  local win = util.other_window(bufnr)
+  if not win then
+    vim.cmd "rightbelow vsplit"
+    win = vim.api.nvim_get_current_win()
+  end
+  return win
+end
+
 M.create_split = function()
   if not util.is_blank(M.split) then
     M.width = vim.api.nvim_win_get_width(M.split.winid)
@@ -113,28 +128,7 @@ M.create_split = function()
     split:unmount()
   end, { noremap = true })
 
-  split:map("n", "<CR>", function()
-    local node = M.tree:get_node()
-    if node.type == "label" then
-      return
-    end
-    local target_winid = require("window-picker").pick_window()
-    vim.api.nvim_set_current_win(target_winid)
-    local filename = string.format("%s/%s", config.database.sourceLocationPrefix, node.id)
-    local bufname = string.format("ql:/%s", filename)
-    if vim.fn.bufnr(bufname) > -1 then
-      vim.api.nvim_command(string.format("buffer %s", bufname))
-    else
-      local bufnr = vim.api.nvim_create_buf(false, true)
-      vim.api.nvim_buf_set_name(bufnr, bufname)
-      filename = string.sub(filename, 2)
-      util.open_from_archive(bufnr, filename, { target_winid = target_winid })
-    end
-  end, map_options)
-
-  split:map("n", "o", function()
-    local node = M.tree:get_node()
-
+  local function toggle(node)
     if node.type == "dir" then
       if node:is_expanded() then
         if node:collapse() then
@@ -154,6 +148,35 @@ M.create_split = function()
         end
       end
     end
+  end
+
+  split:map("n", "<CR>", function()
+    local node = M.tree:get_node()
+    if node.type == "label" then
+      return
+    elseif node.type == "dir" then
+      toggle(node)
+      return
+    end
+    local target_winid = target_window(split.bufnr)
+    if not target_winid then
+      return
+    end
+    vim.api.nvim_set_current_win(target_winid)
+    local filename = string.format("%s/%s", config.database.sourceLocationPrefix, node.id)
+    local bufname = string.format("ql:/%s", filename)
+    if vim.fn.bufnr(bufname) > -1 then
+      vim.api.nvim_command(string.format("buffer %s", bufname))
+    else
+      local bufnr = vim.api.nvim_create_buf(false, true)
+      vim.api.nvim_buf_set_name(bufnr, bufname)
+      filename = string.sub(filename, 2)
+      util.open_from_archive(bufnr, filename, { target_winid = target_winid })
+    end
+  end, map_options)
+
+  split:map("n", "o", function()
+    toggle(M.tree:get_node())
   end, map_options)
 
   M.split = split
