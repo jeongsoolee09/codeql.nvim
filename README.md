@@ -260,26 +260,25 @@ After running a query or quick evaluating a predicate, results will be rendered 
 
 ## Graph Viewer
 
-Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text in a `codeql-graph://` buffer, a node per line:
+Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text in a `codeql-graph://` buffer:
 
 ```
   x-.  if (x)  a.js:1
   | |
-  o |  then  a.js:2
-  | |
-  | o  else  a.js:3
+  o o  then  a.js:2 │ else  a.js:3
   | |
   o-'  join  a.js:4
 ```
 
-`.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x` and described below the diagram, with its predecessors and successors.
+Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x` and described below the diagram, with its predecessors and successors.
 
 - `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
 - `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
-- `l` / `<C-f>` / `<Right>`, `h` / `<C-b>` / `<Left>`: select another branch of the node it was reached from
+- `l` / `<C-f>` / `<Right>`, `h` / `<C-b>` / `<Left>`: select the node beside it on the same row
+- `J` / `<M-n>`, `K` / `<M-p>`: jump to the next or previous root, a node no edge leads down the diagram to, like the entry of a graph or of a separate part; `K` from inside a part selects its root
 - `<CR>`: visit the location of the node at the cursor, or select the node of a predecessor or successor in the description
 - `g<CR>`: pick a node to visit by its label
-- `<LeftMouse>`: select a node, or visit it when it is selected
+- `<LeftMouse>`: select the node of the label or lane clicked, or visit it when it is selected
 - `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
 - `gr`: redraw
 - `q`: close

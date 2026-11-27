@@ -231,110 +231,242 @@ function M.order(successors)
   return order
 end
 
+-- returns the row of each node of a graph in its diagram, by node, given the
+-- lists of SUCCESSORS of its nodes and their ORDER, see `M.order`: the edges
+-- pointing forward in ORDER are drawn down the diagram, and a node is in the
+-- row below the lowest of its predecessors along them, so that the nodes of
+-- parallel branches share rows.  The separate parts of the graph get rows of
+-- their own, in ORDER of their nodes.
+function M.ranks(successors, order)
+  local count = #successors
+  local position, neighbors, component, depth = {}, {}, {}, {}
+  for index, id in ipairs(order) do
+    position[id] = index
+  end
+  for id = 1, count do
+    neighbors[id], depth[id] = neighbors[id] or {}, 0
+    for _, successor in ipairs(successors[id]) do
+      neighbors[successor] = neighbors[successor] or {}
+      table.insert(neighbors[id], successor)
+      table.insert(neighbors[successor], id)
+    end
+  end
+  for _, id in ipairs(order) do
+    if not component[id] then
+      component[id] = id
+      local stack = { id }
+      while #stack > 0 do
+        for _, neighbor in ipairs(neighbors[table.remove(stack)]) do
+          if not component[neighbor] then
+            component[neighbor] = id
+            table.insert(stack, neighbor)
+          end
+        end
+      end
+    end
+  end
+  -- the forward predecessors of a node come before it in ORDER
+  for _, id in ipairs(order) do
+    for _, successor in ipairs(successors[id]) do
+      if position[successor] > position[id] then
+        depth[successor] = math.max(depth[successor], depth[id] + 1)
+      end
+    end
+  end
+  local height, bases, base = {}, {}, 1
+  for _, id in ipairs(order) do
+    height[component[id]] = math.max(depth[id], height[component[id]] or 0)
+  end
+  for _, id in ipairs(order) do
+    if not bases[component[id]] then
+      bases[component[id]] = base
+      base = base + 1 + height[component[id]]
+    end
+  end
+  local rank = {}
+  for id = 1, count do
+    rank[id] = bases[component[id]] + depth[id]
+  end
+  return rank
+end
+
 -- returns the rows of the diagram of a graph, given the lists of SUCCESSORS
--- of its nodes, as { id, node, link, back } tables: the node drawn in the
--- row, the diagram of its line, the line of lanes drawn below it, nil for
--- the last row, and the successors of the node that edges point back up to,
--- which aren't drawn
+-- of its nodes, as { nodes, node, link } tables: the nodes drawn in the row
+-- from left to right, the diagram of its line, and the line of lanes drawn
+-- below it, nil for the last row.  Its nodes are { id, lane, back } tables
+-- of the node, the lane it is drawn in, whose `o` is the character 2 * lane - 1
+-- of the line, and its successors that edges point back up to, which aren't
+-- drawn.
 function M.layout(successors)
   local order = M.order(successors)
+  local count = #successors
+  local rank = M.ranks(successors, order)
   local position = {}
-  for row, id in ipairs(order) do
-    position[id] = row
+  for index, id in ipairs(order) do
+    position[id] = index
+  end
+  local function forward(id)
+    return vim.tbl_filter(function(successor)
+      return position[successor] > position[id]
+    end, successors[id])
+  end
+  local by_rank = {}
+  for _, id in ipairs(order) do
+    by_rank[rank[id]] = by_rank[rank[id]] or {}
+    table.insert(by_rank[rank[id]], id)
+  end
+  -- the lanes taken by the branches below each node up to where they join
+  -- others, so that its branches start far enough apart not to cross those
+  -- of the branches beside them
+  local width = {}
+  do
+    local parent, joins, sums = {}, {}, {}
+    for _, id in ipairs(order) do
+      for _, successor in ipairs(forward(id)) do
+        if parent[successor] then
+          joins[successor] = true
+        else
+          parent[successor] = id
+        end
+      end
+    end
+    for id in pairs(joins) do
+      parent[id] = nil
+    end
+    for i = #order, 1, -1 do
+      local id = order[i]
+      width[id] = math.max(1, sums[id] or 0)
+      if parent[id] then
+        sums[parent[id]] = (sums[parent[id]] or 0) + width[id]
+      end
+    end
   end
   -- the target nodes of the edges drawn in each lane, false when free
   local lanes, n = {}, 0
-  local function diagram(slot)
-    local chars = {}
-    for k = 1, n do
-      chars[k] = slot(k)
-    end
-    return (table.concat(chars, " "):gsub("%s+$", ""))
-  end
-  local rows = {}
-  for _, id in ipairs(order) do
-    local forward, back = {}, {}
-    for _, successor in ipairs(successors[id]) do
-      table.insert(position[successor] > position[id] and forward or back, successor)
-    end
-    local ends, through = {}, {}
-    local column
-    for k = 1, n do
-      if lanes[k] == id then
-        if column then
-          ends[k] = true
-        else
-          column = k
-        end
-      elseif lanes[k] then
-        through[k] = true
-      end
-    end
-    if not column then
-      for k = 1, n do
-        if not lanes[k] then
-          column = k
-          break
-        end
-      end
-    end
-    if not column then
-      n = n + 1
-      column = n
-    end
-    lanes[column] = forward[1] or false
-    for k in pairs(ends) do
+  local function grow(size)
+    for k = n + 1, size do
       lanes[k] = false
     end
+    n = math.max(n, size)
+  end
+  local rows, last = {}, 0
+  for id = 1, count do
+    last = math.max(last, rank[id])
+  end
+  for r = 1, last do
+    local ids = by_rank[r] or {}
+    local is_here, ends, through = {}, {}, {}
+    for _, id in ipairs(ids) do
+      is_here[id] = true
+    end
+    for k = 1, n do
+      if lanes[k] and is_here[lanes[k]] then
+        ends[lanes[k]] = ends[lanes[k]] or {}
+        table.insert(ends[lanes[k]], k)
+      elseif lanes[k] then
+        table.insert(through, k)
+      end
+    end
+    -- the lane of each node, the first leading to it, or the first free one
+    local columns, taken = {}, {}
+    for _, id in ipairs(ids) do
+      if ends[id] then
+        columns[id] = ends[id][1]
+        taken[ends[id][1]] = true
+      end
+    end
+    for _, id in ipairs(ids) do
+      if not columns[id] then
+        local k = 1
+        while (k <= n and lanes[k]) or taken[k] do
+          k = k + 1
+        end
+        columns[id], taken[k] = k, true
+      end
+    end
+    local sorted = vim.list_extend({}, ids)
+    table.sort(sorted, function(a, b)
+      return columns[a] < columns[b]
+    end)
+    for _, id in ipairs(sorted) do
+      grow(columns[id])
+    end
+    local merges, merging = {}, {}
+    for _, id in ipairs(ids) do
+      merges[id] = vim.list_slice(ends[id] or {}, 2)
+      for _, k in ipairs(merges[id]) do
+        merging[k] = true
+      end
+    end
+    for _, id in ipairs(sorted) do
+      lanes[columns[id]] = forward(id)[1] or false
+      for _, k in ipairs(merges[id]) do
+        lanes[k] = false
+      end
+    end
     local starts = {}
-    for i = 2, #forward do
-      local lane
-      for k = column + 1, n do
-        if not lanes[k] and not ends[k] then
-          lane = k
-          break
+    for _, id in ipairs(sorted) do
+      local next = forward(id)
+      starts[id] = {}
+      for i = 2, #next do
+        local k = columns[id]
+        for j = 1, i - 1 do
+          k = k + width[next[j]]
+        end
+        while (k <= n and lanes[k]) or taken[k] or merging[k] do
+          k = k + 1
+        end
+        grow(k)
+        lanes[k] = next[i]
+        table.insert(starts[id], k)
+      end
+    end
+    local line = {}
+    for p = 1, math.max(0, 2 * n - 1) do
+      line[p] = " "
+    end
+    for _, k in ipairs(through) do
+      line[2 * k - 1] = "|"
+    end
+    local nodes = {}
+    for _, id in ipairs(sorted) do
+      local column = columns[id]
+      local low, high = column, column
+      for _, k in ipairs(vim.list_extend(vim.list_extend({}, merges[id]), starts[id])) do
+        low, high = math.min(low, k), math.max(high, k)
+      end
+      for _, k in ipairs(merges[id]) do
+        line[2 * k - 1] = "'"
+      end
+      for _, k in ipairs(starts[id]) do
+        line[2 * k - 1] = "."
+      end
+      for p = 2 * low - 1, 2 * high - 1 do
+        if line[p] == " " then
+          line[p] = "-"
         end
       end
-      if not lane then
-        n = n + 1
-        lane = n
-      end
-      lanes[lane] = forward[i]
-      starts[lane] = true
-    end
-    local low, high = column, column
-    for k in pairs(vim.tbl_extend("force", {}, ends, starts)) do
-      low, high = math.min(low, k), math.max(high, k)
-    end
-    local line = diagram(function(k)
-      if k == column then
-        return "o"
-      elseif through[k] then
-        return "|"
-      elseif ends[k] then
-        return "'"
-      elseif starts[k] then
-        return "."
-      elseif low < k and k < high then
-        return "-"
-      end
-      return " "
-    end)
-    -- join the lanes to the node
-    for k = low, high - 1 do
-      line = line:sub(1, 2 * k - 1) .. "-" .. line:sub(2 * k + 1)
+      line[2 * column - 1] = "o"
+      table.insert(nodes, {
+        id = id,
+        lane = column,
+        back = vim.tbl_filter(function(successor)
+          return position[successor] <= position[id]
+        end, successors[id]),
+      })
     end
     while n > 0 and not lanes[n] do
       lanes[n] = nil
       n = n - 1
     end
+    local link = {}
+    for k = 1, n do
+      link[k] = lanes[k] and "|" or " "
+    end
     table.insert(rows, {
-      id = id,
-      node = line,
-      link = diagram(function(k)
-        return lanes[k] and "|" or " "
-      end),
-      back = back,
+      nodes = nodes,
+      node = (table.concat(line):gsub("%s+$", "")),
+      link = (table.concat(link, " "):gsub("%s+$", "")),
     })
   end
   if #rows > 0 then
@@ -344,7 +476,9 @@ function M.layout(successors)
 end
 
 -- returns the diagram of the dot source TEXT, or nil when its nodes aren't
--- numbered from 0
+-- numbered from 0.  Its places are the { row, lane } of each node, by node,
+-- and its roots the nodes no edge leads down the diagram to, from top to
+-- bottom.
 function M.graph(text)
   local labels = M.dot_labels(text)
   if not labels then
@@ -366,10 +500,24 @@ function M.graph(text)
       end
     end
   end
-  local row_of = {}
   local rows = M.layout(successors)
-  for row, r in ipairs(rows) do
-    row_of[r.id] = row
+  local places, back, roots = {}, {}, {}
+  for r, row in ipairs(rows) do
+    for _, node in ipairs(row.nodes) do
+      places[node.id] = { row = r, lane = node.lane }
+      back[node.id] = node.back
+    end
+  end
+  for _, row in ipairs(rows) do
+    for _, node in ipairs(row.nodes) do
+      local below = false
+      for _, predecessor in ipairs(predecessors[node.id]) do
+        below = below or places[predecessor].row < places[node.id].row
+      end
+      if not below then
+        table.insert(roots, node.id)
+      end
+    end
   end
   return {
     -- dot labels break lines with \n
@@ -380,7 +528,9 @@ function M.graph(text)
     successors = successors,
     predecessors = predecessors,
     rows = rows,
-    row_of = row_of,
+    places = places,
+    back = back,
+    roots = roots,
   }
 end
 
@@ -428,7 +578,7 @@ local function windows(bufnr)
   return vim.fn.win_findbuf(bufnr)
 end
 
-local help = "  j/k successor/predecessor   l/h other branch   <CR> visit   g<CR> pick   f format   q quit"
+local help = "  j/k successor/predecessor   l/h beside   J/K root   <CR> visit   g<CR> pick   f format   q quit"
 
 -- writes the description of the selected node below the diagram
 local function render_details(state)
@@ -495,63 +645,102 @@ local function set_winbar(state)
   end
 end
 
+-- returns the node of the diagram of STATE at its LINE and byte COLUMN, both
+-- 0-based: the node whose label is there, or else the one of the nearest lane
+local function node_at(state, line, column)
+  local row = state.graph.rows[line + 1]
+  if not row then
+    return nil
+  end
+  for _, span in ipairs(state.spans[line + 1] or {}) do
+    if column >= span.from and column < span.to then
+      return span.id
+    end
+  end
+  local lane, best = (column - 2) / 2 + 1, nil
+  for _, node in ipairs(row.nodes) do
+    if not best or math.abs(node.lane - lane) < math.abs(best.lane - lane) then
+      best = node
+    end
+  end
+  return best.id
+end
+
 -- selects node ID of the diagram of STATE, reached after the nodes of TRAIL,
 -- most recent first
 local function select(state, id, trail)
   state.selected, state.trail = id, trail or {}
-  local row = state.graph.row_of[id]
-  local column = state.graph.rows[row].node:find("o", 1, true) + 1
+  local place = state.graph.places[id]
+  local column = 2 + 2 * (place.lane - 1)
   if state.mark then
     vim.api.nvim_buf_del_extmark(state.bufnr, ns, state.mark)
     vim.api.nvim_buf_del_extmark(state.bufnr, ns, state.label_mark)
   end
-  state.mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, row - 1, column, {
+  state.mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, place.row - 1, column, {
     virt_text = { { "x", "CodeqlGraphSelected" } },
     virt_text_pos = "overlay",
     priority = 200,
   })
-  state.label_mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, row - 1, state.label_column, {
-    end_col = state.label_column + #label(state, id, 60),
+  local span = state.labels[id]
+  state.label_mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, place.row - 1, span.from, {
+    end_col = span.to,
     hl_group = "CodeqlGraphSelectedLabel",
   })
   render_details(state)
   set_winbar(state)
   for _, win in ipairs(windows(state.bufnr)) do
-    vim.api.nvim_win_set_cursor(win, { row, column })
+    vim.api.nvim_win_set_cursor(win, { place.row, column })
   end
 end
 
+-- draws the diagram of STATE, the labels of the nodes of a row following it
+-- from left to right
 local function render_text(state)
   local rows = state.graph.rows
   local width = 0
   for _, row in ipairs(rows) do
     width = math.max(width, #row.node)
   end
-  state.label_column = 2 + width + 2
-  local lines, tails = {}, {}
+  local lines, marks = {}, {}
+  state.spans, state.labels = {}, {}
   for i, row in ipairs(rows) do
-    local line = "  " .. row.node .. string.rep(" ", width - #row.node) .. "  " .. label(state, row.id, 60)
-    local tail = #line
-    local loc = location(state, row.id)
-    if loc then
-      line = line .. "  " .. loc
+    local line = "  " .. row.node .. string.rep(" ", width - #row.node) .. "  "
+    local label_width = #row.nodes > 1 and math.max(20, math.floor(60 / #row.nodes)) or 60
+    state.spans[i] = {}
+    for k, node in ipairs(row.nodes) do
+      if k > 1 then
+        table.insert(marks, { i - 1, #line, #line + #" │ ", "Comment" })
+        line = line .. " │ "
+      end
+      local from = #line
+      line = line .. label(state, node.id, label_width)
+      state.labels[node.id] = { from = from, to = #line }
+      local tail = #line
+      local loc = location(state, node.id)
+      if loc then
+        line = line .. "  " .. loc
+      end
+      for _, other in ipairs(node.back) do
+        line = line .. "  ^ " .. label(state, other, 30)
+      end
+      if #line > tail then
+        table.insert(marks, { i - 1, tail, #line, "Comment" })
+      end
+      table.insert(state.spans[i], { from = from, to = #line, id = node.id })
     end
-    for _, other in ipairs(row.back) do
-      line = line .. "  ^ " .. label(state, other, 30)
-    end
-    lines[i], tails[i] = line, tail
+    lines[i] = line
   end
   set_lines(state.bufnr, 0, -1, lines)
+  for _, mark in ipairs(marks) do
+    vim.api.nvim_buf_set_extmark(state.bufnr, ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
+  end
   for i, row in ipairs(rows) do
-    if #lines[i] > tails[i] then
-      vim.api.nvim_buf_set_extmark(state.bufnr, ns, i - 1, tails[i], { end_col = #lines[i], hl_group = "Comment" })
-    end
     if row.link then
       vim.api.nvim_buf_set_extmark(state.bufnr, ns, i - 1, 0, { virt_lines = { { { "  " .. row.link } } } })
     end
   end
   state.mark = nil
-  select(state, state.selected or rows[1].id, state.trail)
+  select(state, state.selected or rows[1].nodes[1].id, state.trail)
 end
 
 local function image_format()
@@ -641,7 +830,7 @@ local pick
 -- selects a successor of the selected node, the one below it if any
 function actions.next(state)
   local id = state.selected
-  local back = state.graph.rows[state.graph.row_of[id]].back
+  local back = state.graph.back[id]
   local next
   for _, successor in ipairs(state.graph.successors[id]) do
     if not vim.tbl_contains(back, successor) then
@@ -665,25 +854,58 @@ function actions.previous(state)
   select(state, id, id == state.trail[1] and vim.list_slice(state.trail, 2) or {})
 end
 
--- selects the branch DELTA branches away from the selected node, among the
--- successors of the node it was reached from
+-- selects the node DELTA nodes away on the row of the selected node:
+-- branches run side by side, so these are the nodes of the other branches
+-- at the same depth
 local function switch(state, delta)
-  local from = parent(state)
-  if not from then
-    return warn "This node has no other branches"
-  end
-  local siblings = state.graph.successors[from]
-  local index
-  for i, id in ipairs(siblings) do
-    if id == state.selected then
-      index = i
+  local nodes = state.graph.rows[state.graph.places[state.selected].row].nodes
+  local next
+  for i, node in ipairs(nodes) do
+    if node.id == state.selected then
+      next = nodes[i + delta]
     end
   end
-  local next = siblings[index + delta]
   if not next then
-    return warn "No other branch in that direction"
+    return warn "No other node in that direction"
   end
-  select(state, next, from == state.trail[1] and state.trail or { from })
+  -- going back still leads to a branch node they share
+  local shared = vim.tbl_contains(state.graph.predecessors[next.id], state.trail[1])
+  select(state, next.id, shared and state.trail or {})
+end
+
+-- selects the root DELTA roots away from the selected node: the nodes no
+-- edge leads down the diagram to.  Going back from a node that isn't one
+-- selects the root above it.
+local function root(state, delta)
+  if state.format ~= "text" then
+    return warn "Roots are only selected in text diagrams"
+  end
+  local places = state.graph.places
+  local function before(a, b)
+    return a.row < b.row or (a.row == b.row and a.lane < b.lane)
+  end
+  local here = places[state.selected]
+  local candidates = {}
+  for _, id in ipairs(state.graph.roots) do
+    if delta > 0 and before(here, places[id]) then
+      table.insert(candidates, id)
+    elseif delta < 0 and before(places[id], here) then
+      table.insert(candidates, 1, id)
+    end
+  end
+  local next = candidates[math.abs(delta)]
+  if not next then
+    return warn "No other root in that direction"
+  end
+  select(state, next)
+end
+
+function actions.next_root(state)
+  root(state, 1)
+end
+
+function actions.previous_root(state)
+  root(state, -1)
 end
 
 function actions.forward(state)
@@ -757,8 +979,7 @@ function actions.visit(state)
   if button then
     return select(state, button.id)
   end
-  local row = state.graph.rows[cursor[1]]
-  visit(state, row and row.id or state.selected)
+  visit(state, node_at(state, cursor[1] - 1, cursor[2]) or state.selected)
 end
 
 -- picks a node by its label and visits it
@@ -810,7 +1031,7 @@ function actions.refresh(state)
   if state.nodes then
     state.nodes = M.match_nodes(text, state.nodes)
   end
-  if state.graph and not state.graph.row_of[state.selected or 0] then
+  if state.graph and not state.graph.places[state.selected or 0] then
     state.selected, state.trail = nil, {}
   end
   render(state)
@@ -824,12 +1045,12 @@ function actions.click(state)
     return false
   end
   vim.api.nvim_set_current_win(pos.winid)
-  local row = state.graph.rows[pos.line]
-  if row then
-    if row.id == state.selected then
-      visit(state, row.id)
+  local id = pos.line > 0 and node_at(state, pos.line - 1, pos.column - 1)
+  if id then
+    if id == state.selected then
+      visit(state, id)
     else
-      select(state, row.id, vim.list_extend({ state.selected }, state.trail))
+      select(state, id, vim.list_extend({ state.selected }, state.trail))
     end
     return true
   end
@@ -855,6 +1076,8 @@ local motions = {
   previous = { "k", "p", "<C-p>", "<Up>" },
   forward = { "l", "<C-f>", "<Right>" },
   backward = { "h", "<C-b>", "<Left>" },
+  next_root = { "J", "<M-n>" },
+  previous_root = { "K", "<M-p>" },
 }
 
 local function set_keymaps(bufnr)
@@ -865,7 +1088,7 @@ local function set_keymaps(bufnr)
     for _, key in ipairs(keys) do
       map(key, function()
         local state = graphs[bufnr]
-        if state and state.format == "text" then
+        if state and (state.format == "text" or action:find "root") then
           return string.format("<Cmd>lua require('codeql.graph').act('%s')<CR>", action)
         end
         return key
@@ -923,9 +1146,10 @@ local function graph_buffer(dot_path)
         return
       end
       -- moving to another node selects it, like visiting it from the selected one
-      local row = state.graph.rows[vim.api.nvim_win_get_cursor(0)[1]]
-      if row and row.id ~= state.selected then
-        select(state, row.id, vim.list_extend({ state.selected }, state.trail))
+      local cursor = vim.api.nvim_win_get_cursor(0)
+      local id = node_at(state, cursor[1] - 1, cursor[2])
+      if id and id ~= state.selected then
+        select(state, id, vim.list_extend({ state.selected }, state.trail))
       end
     end,
   })

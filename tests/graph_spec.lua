@@ -85,45 +85,67 @@ end)
 describe("graph layout", function()
   local function layout(successors)
     return vim.tbl_map(function(row)
-      return { row.id, row.node, row.link or vim.NIL, row.back }
+      return {
+        vim.tbl_map(function(node)
+          return { node.id, node.lane, node.back }
+        end, row.nodes),
+        row.node,
+        row.link or vim.NIL,
+      }
     end, graph.layout(successors))
   end
 
-  it("splits branches off and merges them back into the lane of their node", function()
+  local function diagram(successors)
+    return vim.tbl_map(function(row)
+      return row.node
+    end, graph.layout(successors))
+  end
+
+  it("splits branches off side by side and merges them back into the lane of their node", function()
     assert.same({
-      { 1, "o-.", "| |", {} },
-      { 2, "o |", "| |", {} },
-      { 3, "| o", "| |", {} },
-      { 4, "o-'", vim.NIL, {} },
+      { { { 1, 1, {} } }, "o-.", "| |" },
+      { { { 2, 1, {} }, { 3, 2, {} } }, "o o", "| |" },
+      { { { 4, 1, {} } }, "o-'", vim.NIL },
     }, layout { { 2, 3 }, { 4 }, { 4 }, {} })
   end)
 
   it("points loops back up", function()
     assert.same({
-      { 1, "o", "|", {} },
-      { 2, "o-.", "| |", {} },
-      { 3, "o |", "  |", { 2 } },
-      { 4, "  o", vim.NIL, {} },
+      { { { 1, 1, {} } }, "o", "|" },
+      { { { 2, 1, {} } }, "o-.", "| |" },
+      { { { 3, 1, { 2 } }, { 4, 2, {} } }, "o o", vim.NIL },
     }, layout { { 2 }, { 3, 4 }, { 2 }, {} })
   end)
 
   it("puts nodes without predecessors first, then unreachable cycles by node", function()
     assert.same({
-      { 2, "o", "|", {} },
-      { 1, "o", "", {} },
-      { 3, "o", "|", {} },
-      { 4, "o", vim.NIL, { 3 } },
+      { { { 2, 1, {} } }, "o", "|" },
+      { { { 1, 1, {} } }, "o", "" },
+      { { { 3, 1, {} } }, "o", "|" },
+      { { { 4, 1, { 3 } } }, "o", vim.NIL },
     }, layout { {}, { 1 }, { 4 }, { 3 } })
-    assert.same({ { 1, "o", vim.NIL, { 1 } } }, layout { { 1 } })
+    assert.same({ { { { 1, 1, { 1 } } }, "o", vim.NIL } }, layout { { 1 } })
   end)
 
   it("passes lanes by nodes they don't end at", function()
+    assert.same({ "o-.", "o |", "o |", "o-'" }, diagram { { 2, 4 }, { 3 }, { 4 }, {} })
+  end)
+
+  it("gives nested branches room not to cross the branches beside them", function()
+    assert.same({ "o---.", "o-. o", "o o |", "o-'-'" }, diagram { { 2, 5 }, { 3, 4 }, { 6 }, { 6 }, { 6 }, {} })
+    -- but not beyond where they join
     assert.same(
-      { "o-.", "o |", "o |", "o-'" },
-      vim.tbl_map(function(row)
-        return row.node
-      end, graph.layout { { 2, 4 }, { 3 }, { 4 }, {} })
+      { "o-.", "o o", "o-'-.", "o   o", "o---'" },
+      diagram { { 2, 3 }, { 4 }, { 4 }, { 5, 6 }, { 7 }, { 7 }, {} }
     )
+  end)
+
+  it("gives separate parts of a graph rows of their own", function()
+    assert.same({
+      { { { 1, 1, {} } }, "o", "" },
+      { { { 2, 1, {} } }, "o", "|" },
+      { { { 3, 1, {} } }, "o", vim.NIL },
+    }, layout { {}, { 3 }, {} })
   end)
 end)
 
@@ -168,8 +190,7 @@ describe("graph viewer", function()
   it("draws the graph with the selected node described", function()
     assert.same({
       "  o-.  if (x)  a.js:1",
-      "  o |  then  a.js:2",
-      "  | o  else  a.js:3",
+      "  o o  then  a.js:2 │ else  a.js:3",
       "  o-'  join  a.js:4",
       "",
       "  if (x)",
@@ -177,7 +198,7 @@ describe("graph viewer", function()
       "  Predecessors: none",
       "  Successors: [true] then, [false] else",
       "",
-    }, vim.list_slice(lines(), 1, 10))
+    }, vim.list_slice(lines(), 1, 9))
     assert.equals("codeql_graph", vim.bo[bufnr].filetype)
     assert.is_false(vim.bo[bufnr].modifiable)
     -- the rows of lanes are virtual lines below the nodes
@@ -187,7 +208,7 @@ describe("graph viewer", function()
         links[mark[2] + 1] = mark[4].virt_lines[1][1][1]
       end
     end
-    assert.same({ "  | |", "  | |", "  | |" }, links)
+    assert.same({ "  | |", "  | |" }, links)
     -- the selected node is drawn as x, with the cursor on it
     local overlay = vim.api.nvim_buf_get_extmark_by_id(bufnr, vim.api.nvim_get_namespaces().codeql_graph, state.mark, {
       details = true,
@@ -197,7 +218,7 @@ describe("graph viewer", function()
     assert.same({ 1, 2 }, vim.api.nvim_win_get_cursor(0))
     assert.equals(" if (x)%#Comment#  a.js:1", vim.wo.winbar)
     -- the label of the selected node is bold in the details too
-    local bold = vim.api.nvim_buf_get_extmarks(bufnr, -1, { 5, 0 }, { 5, -1 }, { details = true })
+    local bold = vim.api.nvim_buf_get_extmarks(bufnr, -1, { 4, 0 }, { 4, -1 }, { details = true })
     assert.same(
       { "CodeqlGraphSelectedLabel" },
       vim.tbl_map(function(mark)
@@ -210,7 +231,7 @@ describe("graph viewer", function()
     bufnr = graph.open(write(diamond), nil)
     state = graph._state(bufnr)
     assert.equals("  o-.  if (x)", lines()[1])
-    assert.equals("  Location: unknown", lines()[7])
+    assert.equals("  Location: unknown", lines()[6])
   end)
 
   it("lists edges pointing back up after labels", function()
@@ -224,11 +245,12 @@ describe("graph viewer", function()
     assert.same({ 2, { 1 } }, selected())
     assert.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
     press "h"
-    assert.equals("No other branch in that direction", notified[#notified][1])
+    assert.equals("No other node in that direction", notified[#notified][1])
     press "l"
     assert.same({ 3, { 1 } }, selected())
-    assert.same({ 3, 4 }, vim.api.nvim_win_get_cursor(0))
+    assert.same({ 2, 4 }, vim.api.nvim_win_get_cursor(0))
     press "<C-f>"
+    assert.equals("No other node in that direction", notified[#notified][1])
     assert.same({ 3, { 1 } }, selected())
     press "n"
     assert.same({ 4, { 3, 1 } }, selected())
@@ -242,12 +264,84 @@ describe("graph viewer", function()
     press "<Up>"
     assert.equals("This node has no predecessors", notified[#notified][1])
     -- or to the first predecessor
-    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
     assert.same({ 4, { 1 } }, selected())
     state.trail = {}
     press "k"
     assert.same(2, state.selected)
+  end)
+
+  it("selects the node whose label or lane is at the cursor", function()
+    local line = lines()[2]
+    vim.api.nvim_win_set_cursor(0, { 2, line:find("else", 1, true) - 1 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    assert.same({ 3, { 1 } }, selected())
+    -- the cursor is moved onto its x, and the diagram belongs to the nearest lane
+    assert.same({ 2, 4 }, vim.api.nvim_win_get_cursor(0))
+    vim.api.nvim_win_set_cursor(0, { 2, 1 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    assert.equals(2, state.selected)
+    vim.api.nvim_win_set_cursor(0, { 2, 5 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    assert.equals(3, state.selected)
+    press "h"
+    local mark =
+      vim.api.nvim_buf_get_extmark_by_id(bufnr, vim.api.nvim_get_namespaces().codeql_graph, state.label_mark, {
+        details = true,
+      })
+    assert.same({ 1, line:find("then", 1, true) - 1, line:find("then", 1, true) + 3 }, {
+      mark[1],
+      mark[2],
+      mark[3].end_col,
+    })
+  end)
+
+  it("jumps between the roots of the graph", function()
+    -- a graph of three parts, like those of a CFG
+    bufnr = graph.open(write(table.concat({
+      "digraph {",
+      '  0["label"="f"; ];',
+      '  1["label"="entry"; ];',
+      '  2["label"="if (x)"; ];',
+      '  3["label"="then"; ];',
+      '  4["label"="exit"; ];',
+      '  5["label"="other"; ];',
+      "  1 -> 2[];",
+      "  2 -> 3[];",
+      "  2 -> 4[];",
+      "  3 -> 4[];",
+      "}",
+    }, "\n")))
+    state = graph._state(bufnr)
+    assert.same({ 1, 2, 6 }, state.graph.roots)
+    assert.equals(1, state.selected)
+    press "K"
+    assert.equals("No other root in that direction", notified[#notified][1])
+    press "J"
+    assert.equals(2, state.selected)
+    assert.matches("^  o +entry", lines()[2])
+    assert.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
+    press "jj"
+    assert.equals(4, state.selected)
+    -- back from inside a part goes to its root
+    press "<M-p>"
+    assert.same({ 2, {} }, selected())
+    vim.api.nvim_win_set_cursor(0, { 4, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+    press "<M-n>"
+    assert.equals(6, state.selected)
+    press "J"
+    assert.equals("No other root in that direction", notified[#notified][1])
+    -- nothing beside a node without parallel branches
+    press "l"
+    assert.equals("No other node in that direction", notified[#notified][1])
+    -- roots are only selected in text diagrams
+    vim.fn.executable = function()
+      return 0
+    end
+    press "fJ"
+    assert.equals("Roots are only selected in text diagrams", notified[#notified][1])
   end)
 
   it("visits the node of the row at the cursor, or the selected one", function()
