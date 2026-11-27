@@ -153,6 +153,25 @@ describe("xray dumps", function()
     assert.are.same({}, blocks[1].names)
   end)
 
+  it("finds the definitions using each definition by name", function()
+    local defs = xray.outline(source)
+    local users = xray.users(source, defs)
+    local function names(name)
+      for _, def in ipairs(defs) do
+        if def.name == name then
+          return vim.tbl_map(function(d)
+            return d.name
+          end, users[def] or {})
+        end
+      end
+    end
+    -- the class itself, with its characteristic predicate, doesn't count
+    assert.are.same({ "Big" }, names "big")
+    assert.are.same({ "files", "select" }, names "Big")
+    assert.are.same({ "files", "select" }, names "lines")
+    assert.are.same({}, names "unused")
+  end)
+
   it("maps the blocks of the query module to its definitions", function()
     local defs = xray.outline(source)
     local mapped = xray.map(xray.blocks(ra, "RA"), "Deep", defs)
@@ -242,10 +261,12 @@ describe("xray buffers", function()
     assert.is_true(vim.tbl_contains(src_marks, "4-5 CodeqlXray1"))
     assert.is_true(vim.tbl_contains(src_marks, "11-13 CodeqlXray2"))
     assert.is_true(vim.tbl_contains(src_marks, "23-25 CodeqlXray3"))
-    assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined"))
+    -- lines is used by files, without DIL, and the select clause
+    assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined into select"))
     assert.is_true(vim.tbl_contains(src_marks, "21 no DIL: unused"))
+    assert.is_true(vim.tbl_contains(src_marks, "27 no DIL: inlined"))
     -- a class has code when an inner definition has
-    assert.is_true(vim.tbl_contains(src_marks, "7 no DIL: inlined"))
+    assert.is_true(vim.tbl_contains(src_marks, "7 no DIL: inlined into select"))
     vim.cmd "wincmd l"
     vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
     src_marks = marks(src, "codeql_xray")
@@ -317,10 +338,12 @@ describe("xray columns", function()
 
   it("tells which dumps a definition has no code in", function()
     local src_marks = marks(src, "codeql_xray")
-    assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined"))
+    assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined into select"))
     assert.is_true(vim.tbl_contains(src_marks, "21 no DIL or RA: unused"))
     -- the class has RA through lines, but no DIL
-    assert.is_true(vim.tbl_contains(src_marks, "7 no DIL: inlined"))
+    assert.is_true(vim.tbl_contains(src_marks, "7 no DIL: inlined into select"))
+    -- big is inlined into the characteristic predicate of Big
+    assert.is_true(vim.tbl_contains(src_marks, "4 no RA: inlined into Big"))
   end)
 
   it("highlights the definition at the cursor in the query and both dumps", function()
@@ -386,6 +409,34 @@ describe("xray columns", function()
       { winid = vim.fn.bufwinid(ra_view.buf), use_winbar = true, maxwidth = 20 }
     ).str
     assert.are.equal(" RA", bar:sub(1, 3))
+  end)
+
+  it("highlights the types naming a class inlined into its users", function()
+    local with_types = vim.deepcopy(dil)
+    with_types[15] = "#select(/* Deep::Inner::Big */ interned unique entity b, int n)"
+    xray.show(state, { success = true, DIL = with_types, RA = ra })
+    -- a short DIL window, showing its first lines
+    local win = vim.fn.bufwinid(dil_view.buf)
+    vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), false, { win = win, split = "below" })
+    vim.api.nvim_win_set_height(win, 3)
+    vim.api.nvim_win_set_cursor(win, { 1, 0 })
+    vim.api.nvim_win_set_cursor(0, { 8, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    local found = vim.api.nvim_buf_get_extmarks(
+      dil_view.buf,
+      vim.api.nvim_create_namespace "codeql_xray_active",
+      0,
+      -1,
+      { details = true }
+    )
+    assert.are.equal(1, #found)
+    local m = found[1]
+    assert.are.equal(
+      "/* Deep::Inner::Big */",
+      vim.api.nvim_buf_get_text(dil_view.buf, m[2], m[3], m[2], m[4].end_col, {})[1]
+    )
+    -- and scrolls to them
+    assert.are.equal(9, vim.fn.line("w0", win))
   end)
 
   it("keeps the other view when one is closed", function()
