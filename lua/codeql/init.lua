@@ -386,6 +386,19 @@ function M.run_templated_query(query_name, fname)
   local position = vim.api.nvim_win_get_cursor(0)
   local queryPath = string.format("%s/%s%s.ql", path, path_modifier, query_name)
   local additional_packs
+  -- library packs of the package cache have no lock file to resolve their
+  -- dependencies with, so the query is run from the version a query pack
+  -- depends on instead, with its packs
+  if not util.is_file(path .. "/codeql-pack.lock.yml") then
+    local packs = bundled_query_packs(qlpack)
+    for _, dir in ipairs(packs or {}) do
+      local candidate = string.format("%s/%s%s.ql", dir, path_modifier, query_name)
+      if (dir:find("/" .. qlpack .. "/", 1, true) or vim.endswith(dir, "/" .. qlpack)) and util.is_file(candidate) then
+        queryPath, additional_packs = candidate, packs
+        break
+      end
+    end
+  end
   if not util.is_file(queryPath) then
     local language = qlpack:match "^codeql/(.-)%-all$" or ""
     queryPath = string.format("%s/%s/%s.ql", bundled_queries, language, query_name)
