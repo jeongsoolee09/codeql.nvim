@@ -319,7 +319,9 @@ function M.run_print_cfg()
   M.run_templated_query("printCfg", fname)
 end
 
-function M.run_print_ast()
+-- prints the AST of the current ql:/ buffer, or shows it AS_GRAPH, with the
+-- innermost node at the cursor selected
+function M.run_print_ast(as_graph)
   local bufnr = vim.api.nvim_get_current_buf()
   local bufname = vim.fn.bufname(bufnr)
 
@@ -328,6 +330,9 @@ function M.run_print_ast()
     util.err_message "Not a ql:/ buffer"
     return
   end
+
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  require("codeql.ast")._entries[bufnr].as_graph = as_graph and { cursor[1], cursor[2] + 1 } or nil
 
   local fname = vim.split(bufname, "://")[2]
   M.run_templated_query("printAst", fname)
@@ -774,6 +779,12 @@ local commands = {
       description = "Print the AST for the current query",
       handler = function()
         M.run_print_ast()
+      end,
+    },
+    ["ast-graph"] = {
+      description = "Show the AST of the current file as a graph",
+      handler = function()
+        M.run_print_ast(true)
       end,
     },
     cfg = {

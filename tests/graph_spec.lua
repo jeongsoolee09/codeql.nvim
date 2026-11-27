@@ -149,6 +149,75 @@ describe("graph layout", function()
   end)
 end)
 
+describe("AST graphs", function()
+  local function loc(line, column, end_line, end_column)
+    return { uri = "file:///a.js", startLine = line, startColumn = column, endLine = end_line, endColumn = end_column }
+  end
+
+  local function item(label, location, ...)
+    return { label = label, location = location, children = { ... } }
+  end
+
+  local roots = {
+    item(
+      '[CallExpr] f("x")',
+      loc(1, 1, 1, 6),
+      item("[VarRef] f", loc(1, 1, 1, 1)),
+      item(
+        "(Arguments)",
+        { uri = "", startLine = 0, startColumn = 0, endLine = 0, endColumn = 0 },
+        item('[Literal] "x"', loc(1, 3, 1, 5))
+      )
+    ),
+    item("[ExprStmt] g;", loc(2, 1, 2, 2)),
+  }
+
+  it("are numbered in preorder, with the innermost node containing a position", function()
+    local text, nodes, selected = graph.ast_graph(roots, { 1, 4 })
+    assert.same({
+      { label = '[CallExpr] f("x")', url = loc(1, 1, 1, 6) },
+      { label = "[VarRef] f", url = loc(1, 1, 1, 1) },
+      { label = "(Arguments)" },
+      { label = '[Literal] "x"', url = loc(1, 3, 1, 5) },
+      { label = "[ExprStmt] g;", url = loc(2, 1, 2, 2) },
+    }, nodes)
+    assert.same({ { from = 1, to = 2 }, { from = 1, to = 3 }, { from = 3, to = 4 } }, graph.dot_edges(text))
+    -- labels survive being written to dot
+    assert.same(nodes, graph.match_nodes(text, nodes))
+    assert.equals(4, selected)
+    assert.equals(1, select(3, graph.ast_graph(roots, { 1, 2 })))
+    assert.is_nil(select(3, graph.ast_graph(roots, { 3, 1 })))
+  end)
+
+  it("are shown compact, each tree a part of its own", function()
+    config.values.graph = { format = "text", follow_source = false }
+    local bufnr = graph.open_ast(roots, "/src/a.js", { 1, 4 })
+    local state = graph._state(bufnr)
+    assert.equals("codeql-graph://ast-a.js", vim.api.nvim_buf_get_name(bufnr))
+    assert.same({ 1, 5 }, state.graph.roots)
+    assert.equals(4, state.selected)
+    -- rows show node types, the selected node is described in full
+    assert.same({
+      "  o-.  [CallExpr]",
+      "  o o  [VarRef] │ (Arguments)",
+      "    o  [Literal]",
+      "  o  [ExprStmt]",
+      "",
+      '  [Literal] "x"',
+      "  Location: a.js:1",
+    }, vim.list_slice(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), 1, 7))
+    assert.equals(' [Literal] "x"%#Comment#  a.js:1', vim.wo.winbar)
+    vim.cmd "silent! %bwipeout!"
+  end)
+
+  it("have short labels, the types of AST nodes", function()
+    assert.equals("[IfStmt]", graph.short_label "[IfStmt] if (x) ...")
+    assert.equals("then: [BlockStmt]", graph.short_label "then: [BlockStmt] { }")
+    assert.equals("(Parameters)", graph.short_label "(Parameters)")
+    assert.equals("a very long label w…", graph.short_label "a very long label without any type")
+  end)
+end)
+
 describe("graph viewer", function()
   local bufnr, state, visited, notified
 
@@ -202,6 +271,7 @@ describe("graph viewer", function()
       "",
     }, vim.list_slice(lines(), 1, 9))
     assert.equals("codeql_graph", vim.bo[bufnr].filetype)
+    assert.is_false(vim.wo.wrap)
     assert.is_false(vim.bo[bufnr].modifiable)
     -- the rows of lanes are virtual lines below the nodes
     local links = {}
@@ -425,6 +495,8 @@ describe("graph viewer", function()
   it("follows the source of the selected node without leaving the graph", function()
     vim.cmd "silent! %bwipeout!"
     config.values.graph.follow_source = true
+    local panel_config = config.values.panel
+    config.values.panel = { pulse_duration = 20 }
     local source = vim.api.nvim_create_buf(true, false)
     vim.api.nvim_buf_set_lines(source, 0, -1, false, { "if (x)", "  then", "  else", "join" })
     local followed = {}
@@ -437,8 +509,9 @@ describe("graph viewer", function()
     end
     bufnr = graph.open(write(diamond), diamond_nodes)
     state = graph._state(bufnr)
-    local function highlights()
-      return #vim.api.nvim_buf_get_extmarks(source, -1, 0, -1, {})
+    local namespaces = vim.api.nvim_get_namespaces()
+    local function highlights(ns)
+      return #vim.api.nvim_buf_get_extmarks(source, namespaces[ns or "codeql_graph_follow"], 0, -1, {})
     end
     assert.same({ { 1, true, "CodeqlFollowSource" } }, followed)
     assert.equals(bufnr, vim.api.nvim_get_current_buf())
@@ -447,6 +520,12 @@ describe("graph viewer", function()
     assert.same({ 2, true, "CodeqlFollowSource" }, followed[2])
     assert.same({ 3, true, "CodeqlFollowSource" }, followed[3])
     assert.equals(bufnr, vim.api.nvim_get_current_buf())
+    assert.equals(1, highlights())
+    -- the followed source flashes
+    assert.equals(1, highlights "codeql_graph_pulse")
+    assert.is_true(vim.wait(500, function()
+      return highlights "codeql_graph_pulse" == 0
+    end))
     assert.equals(1, highlights())
     -- the highlight goes with the text diagram
     vim.fn.executable = function()
@@ -460,9 +539,14 @@ describe("graph viewer", function()
     vim.cmd.bwipeout(bufnr)
     assert.equals(0, highlights())
     -- and can be turned off
+    config.values.graph.follow_pulse = false
+    bufnr = graph.open(write(diamond), diamond_nodes)
+    assert.equals(5, #followed)
+    assert.equals(0, highlights "codeql_graph_pulse")
     config.values.graph.follow_source = false
     bufnr = graph.open(write(diamond), diamond_nodes)
-    assert.equals(4, #followed)
+    assert.equals(5, #followed)
+    config.values.panel = panel_config
   end)
 
   it("shows the dot source of graphs it can't draw", function()

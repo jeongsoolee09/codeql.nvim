@@ -46,6 +46,8 @@ function M.setup(opts)
       -- show the source of the selected node of a text diagram in another
       -- window, highlighted with CodeqlFollowSource, without leaving the graph
       follow_source = true,
+      -- flash the followed source with CodeqlPulse, see panel.pulse_duration
+      follow_pulse = true,
       -- the image format cycled to when graphviz is installed
       image_format = "svg",
     },

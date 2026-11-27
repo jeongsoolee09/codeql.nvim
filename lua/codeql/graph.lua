@@ -31,6 +31,7 @@ local M = {}
 local ns = vim.api.nvim_create_namespace "codeql_graph"
 local details_ns = vim.api.nvim_create_namespace "codeql_graph_details"
 local follow_ns = vim.api.nvim_create_namespace "codeql_graph_follow"
+local pulse_ns = vim.api.nvim_create_namespace "codeql_graph_pulse"
 
 -- state of the graph buffers, by buffer number
 local graphs = {}
@@ -39,6 +40,7 @@ vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, reverse = true }
 vim.api.nvim_set_hl(0, "CodeqlGraphSelectedLabel", { default = true, bold = true })
 vim.api.nvim_set_hl(0, "CodeqlGraphButton", { default = true, link = "Underlined" })
 vim.api.nvim_set_hl(0, "CodeqlFollowSource", { default = true, link = "Visual" })
+vim.api.nvim_set_hl(0, "CodeqlPulse", { default = true, link = "IncSearch" })
 
 -- reads the dot string starting at index I of S, after its opening quote,
 -- returns it unescaped and the index of its closing quote
@@ -536,6 +538,50 @@ function M.graph(text)
   }
 end
 
+-- returns whether the bqrs location URL contains POSITION, a { line,
+-- column } pair, 1-based like locations are
+local function contains(url, position)
+  if not (url and url.startLine and url.startLine > 0) then
+    return false
+  end
+  local function before(a, b)
+    return a[1] < b[1] or (a[1] == b[1] and a[2] <= b[2])
+  end
+  return before({ url.startLine, url.startColumn or 1 }, position)
+    and before(position, { url.endLine or url.startLine, url.endColumn or math.huge })
+end
+
+-- returns the dot source of the graph of the AST ROOTS, see
+-- `codeql.ast.build_ast`, its nodes like those of `M.bqrs_nodes`, and the
+-- node of the innermost AST node containing POSITION, a { line, column }
+-- pair, if any.  Nodes are numbered in preorder, so children come after
+-- their parents.
+function M.ast_graph(roots, position)
+  local lines, edges, nodes, selected = { "digraph {" }, {}, {}, nil
+  local function walk(item, parent)
+    local id = #nodes
+    local text = vim.trim(((item.label ~= "" and item.label or "???"):gsub("%s+", " ")))
+    local url = location_url(item.location)
+    table.insert(nodes, { label = text, url = url })
+    table.insert(lines, string.format('  %d["label"="%s"; ];', id, (text:gsub('[\\"]', "\\%0"))))
+    if parent then
+      table.insert(edges, string.format("  %d -> %d[];", parent, id))
+    end
+    if position and contains(url, position) then
+      selected = id + 1
+    end
+    for _, child in ipairs(item.children) do
+      walk(child, id)
+    end
+  end
+  for _, root in ipairs(roots) do
+    walk(root)
+  end
+  vim.list_extend(lines, edges)
+  table.insert(lines, "}")
+  return table.concat(lines, "\n") .. "\n", nodes, selected
+end
+
 local function truncate(s, width)
   if vim.fn.strchars(s) > width then
     return vim.fn.strcharpart(s, 0, width - 1) .. "…"
@@ -567,6 +613,17 @@ end
 local function label(state, id, width)
   local text = state.graph.labels[id]
   return width and truncate(text, width) or text
+end
+
+-- returns the short label of a node of a dense graph like an AST: the [TYPE]
+-- of AST node labels like "[TYPE] text", after the "EDGE: " label they may
+-- have, or else the label truncated to 20
+function M.short_label(text)
+  local prefix, kind = text:match "^([^%[%]]-: )(%[[^%]]*%])"
+  if prefix then
+    return prefix .. kind
+  end
+  return text:match "^%[[^%]]*%]" or truncate(text, 20)
 end
 
 local function set_lines(bufnr, start, stop, lines)
@@ -700,10 +757,34 @@ local function visit(state, id)
   jump(node, { target_winid = source_window(state) })
 end
 
+local pulses = 0
+
+-- flashes the followed source highlighted in buffer BUFNR
+local function pulse(bufnr)
+  vim.api.nvim_buf_clear_namespace(bufnr, pulse_ns, 0, -1)
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, follow_ns, 0, -1, { details = true })) do
+    vim.api.nvim_buf_set_extmark(bufnr, pulse_ns, mark[2], mark[3], {
+      end_row = mark[4].end_row,
+      end_col = mark[4].end_col,
+      hl_group = "CodeqlPulse",
+      priority = 5000,
+    })
+  end
+  pulses = pulses + 1
+  local this = pulses
+  vim.defer_fn(function()
+    -- unless a newer flash took over
+    if this == pulses and vim.api.nvim_buf_is_valid(bufnr) then
+      vim.api.nvim_buf_clear_namespace(bufnr, pulse_ns, 0, -1)
+    end
+  end, (config.values.panel or {}).pulse_duration or 600)
+end
+
 -- removes the highlight of the source of the selected node
 local function unfollow(state)
   if state.followed and vim.api.nvim_buf_is_valid(state.followed) then
     vim.api.nvim_buf_clear_namespace(state.followed, follow_ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(state.followed, pulse_ns, 0, -1)
   end
   state.followed = nil
 end
@@ -715,7 +796,7 @@ local function follow(state)
   local node = state.format == "text" and state.nodes and state.nodes[state.selected]
   if
     (config.values.graph or {}).follow_source == false
-    or not (node and node.url)
+    or not (node and node.url and node.url.startLine and node.url.startLine > 0)
     or vim.api.nvim_get_current_buf() ~= state.bufnr
   then
     return
@@ -724,6 +805,9 @@ local function follow(state)
   jump(node, { target_winid = target, stay_in_panel = true, range_ns = follow_ns, hl_group = "CodeqlFollowSource" })
   if vim.api.nvim_win_is_valid(target) then
     state.followed = vim.api.nvim_win_get_buf(target)
+    if (config.values.graph or {}).follow_pulse ~= false then
+      pulse(state.followed)
+    end
   end
   if vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_set_current_win(win)
@@ -783,14 +867,25 @@ end
 -- from left to right
 local function render_text(state)
   local rows = state.graph.rows
-  local width = 0
-  for _, row in ipairs(rows) do
-    width = math.max(width, #row.node)
+  -- the labels of each part are aligned after its own diagram, an empty
+  -- link line ends a part, see `M.ranks`
+  local widths, first = {}, 1
+  for i, row in ipairs(rows) do
+    if not row.link or row.link == "" then
+      local width = 0
+      for j = first, i do
+        width = math.max(width, #rows[j].node)
+      end
+      for j = first, i do
+        widths[j] = width
+      end
+      first = i + 1
+    end
   end
   local lines, marks = {}, {}
   state.spans, state.labels = {}, {}
   for i, row in ipairs(rows) do
-    local line = "  " .. row.node .. string.rep(" ", width - #row.node) .. "  "
+    local line = "  " .. row.node .. string.rep(" ", widths[i] - #row.node) .. "  "
     local label_width = #row.nodes > 1 and math.max(20, math.floor(60 / #row.nodes)) or 60
     state.spans[i] = {}
     for k, node in ipairs(row.nodes) do
@@ -799,15 +894,15 @@ local function render_text(state)
         line = line .. " │ "
       end
       local from = #line
-      line = line .. label(state, node.id, label_width)
+      line = line .. (state.compact and M.short_label(label(state, node.id)) or label(state, node.id, label_width))
       state.labels[node.id] = { from = from, to = #line }
       local tail = #line
-      local loc = location(state, node.id)
+      local loc = not state.compact and location(state, node.id)
       if loc then
         line = line .. "  " .. loc
       end
       for _, other in ipairs(node.back) do
-        line = line .. "  ^ " .. label(state, other, 30)
+        line = line .. "  ^ " .. (state.compact and M.short_label(label(state, other)) or label(state, other, 30))
       end
       if #line > tail then
         table.insert(marks, { i - 1, tail, #line, "Comment" })
@@ -1197,6 +1292,8 @@ local function graph_buffer(dot_path)
     group = group,
     buffer = bufnr,
     callback = function()
+      -- diagrams are as wide as their branches
+      vim.wo[0][0].wrap = false
       if graphs[bufnr] then
         set_winbar(graphs[bufnr])
       end
@@ -1217,8 +1314,11 @@ local function graph_buffer(dot_path)
 end
 
 -- shows the graph of the dot file at DOT_PATH, with the NODES of the `nodes`
--- result set of the graph results, see `M.bqrs_nodes`, in a window
-function M.open(dot_path, nodes)
+-- result set of the graph results, see `M.bqrs_nodes`, in a window.  OPTS
+-- may select a node at first, and make it `compact` to list the short labels
+-- of nodes in rows, see `M.short_label`.
+function M.open(dot_path, nodes, opts)
+  opts = opts or {}
   local bufnr = graph_buffer(dot_path)
   local text = table.concat(vim.fn.readfile(dot_path), "\n")
   local format = (config.values.graph or {}).format or "text"
@@ -1232,7 +1332,11 @@ function M.open(dot_path, nodes)
     nodes = nodes and M.match_nodes(text, nodes),
     format = format,
     trail = {},
+    compact = opts.compact,
   }
+  if state.graph and state.graph.places[opts.selected or 0] then
+    state.selected = opts.selected
+  end
   graphs[bufnr] = state
   local win = windows(bufnr)[1]
   if win then
@@ -1243,6 +1347,22 @@ function M.open(dot_path, nodes)
   end
   render(state)
   return bufnr
+end
+
+local ast_graphs
+
+-- shows the AST ROOTS of the file NAME, see `codeql.ast.build_ast`, as a
+-- compact graph, with the innermost node containing POSITION, a { line,
+-- column } pair, selected
+function M.open_ast(roots, name, position)
+  if not ast_graphs then
+    ast_graphs = vim.fn.fnamemodify(vim.fn.tempname(), ":h") .. "/codeql-ast-graphs"
+    vim.fn.mkdir(ast_graphs, "p")
+  end
+  local text, nodes, selected = M.ast_graph(roots, position)
+  local dot_path = string.format("%s/ast-%s.dot", ast_graphs, vim.fn.fnamemodify(name, ":t"))
+  vim.fn.writefile(vim.split(text, "\n", { plain = true }), dot_path)
+  return M.open(dot_path, nodes, { compact = true, selected = selected })
 end
 
 -- the state of the graph buffer BUFNR, for tests

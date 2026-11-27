@@ -146,6 +146,7 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.format: How graph results are shown at first: `"text"`, `"dot"` or an image format of graphviz (default: `"text"`)
 - graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
 - graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
+- graph.follow_pulse: Flash the source shown for the selected node, for `panel.pulse_duration` (default: `true`)
 
 eg:
 
@@ -214,6 +215,7 @@ require("codeql").setup {
 - `QL server stop`: Stops the query server associated with the query buffer. A new one will be started upon query evaluation.
 - `QL server clear-cache`: Forgets the cached metadata, definitions and pages of results.
 - `QL ast print`: On a `ql:/` buffer, prints the AST of the current file.
+- `QL view ast-graph`: On a `ql:/` buffer, shows the AST of the current file in the graph viewer, with the innermost node at the cursor selected.
 - `QL view cfg`: On a `ql:/` buffer, shows the control flow graph of the function or toplevel at the cursor in the graph viewer. JavaScript and TypeScript use a printCfg query that comes with codeql.nvim, run with the packs of a query pack you have open, or of the working directory.
 - `QL sarif load <path to SARIF file>`: Loads the issues of a SARIF file. To browse the results, use `QL db set` before.
 - `QL sarif permalink`: Copies a permalink to the current line of a SARIF file.
@@ -273,7 +275,9 @@ Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text
 
 Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x` and described below the diagram, with its predecessors and successors.
 
-As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off.
+As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off. The source also flashes with `CodeqlPulse`; set `graph.follow_pulse = false` to turn just that off.
+
+`QL view ast-graph` shows the AST of the current file as a graph: each top-level node is a part of its own and its children run side by side. Since ASTs are dense, the rows only list node types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node.
 
 - `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
 - `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
