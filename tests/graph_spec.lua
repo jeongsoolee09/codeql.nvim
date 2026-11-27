@@ -146,6 +146,23 @@ describe("graph layout", function()
     )
   end)
 
+  it("finds labels from a node on, ignoring case unless asked not to", function()
+    local labels = { "if (x)", "Then", "else", "join" }
+    local order = { 1, 2, 3, 4 }
+    assert.equals(2, graph.find(order, labels, "e", 2, 0))
+    assert.equals(3, graph.find(order, labels, "e", 2, 1))
+    assert.equals(2, graph.find(order, labels, "e", 3, 1))
+    assert.equals(2, graph.find(order, labels, "e", 4, 1))
+    assert.equals(3, graph.find(order, labels, "e", 4, -1))
+    assert.equals(2, graph.find(order, labels, "T", 3, 0))
+    assert.is_nil(graph.find(order, labels, "E", 1, 0))
+    assert.equals(1, graph.find(order, labels, "(", 1, 1))
+    assert.is_nil(graph.find(order, labels, "", 1, 0))
+    -- only nodes drawn are searched, in the order they're drawn
+    assert.equals(4, graph.find({ 4, 1 }, labels, "i", 1, 1))
+    assert.is_nil(graph.find({ 1 }, labels, "join", 1, 0))
+  end)
+
   it("folds away the nodes only reached through folded nodes", function()
     local g = graph.graph(diamond)
     -- the join is still reached through the other branch
@@ -657,7 +674,7 @@ describe("graph viewer", function()
     press "<Tab>"
     assert.same({ "  +  if (x) [+3]  a.js:1" }, diagram())
     assert.equals(
-      "  j/k successor/predecessor   l/h beside   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   f format   q quit",
+      "  j/k successor/predecessor   l/h beside   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   s search   f format   q quit",
       lines()[#lines()]
     )
     -- going down unfolds it
@@ -670,6 +687,41 @@ describe("graph viewer", function()
     assert.same({ "  +  if (x) [+3]  a.js:1" }, diagram())
     press "<S-Tab>"
     assert.equals(3, #diagram())
+  end)
+
+  it("searches the labels of the nodes as you type", function()
+    local seen = {}
+    vim.keymap.set("c", "<F2>", function()
+      table.insert(seen, state.selected)
+    end, { buffer = bufnr })
+    press "s<CR>"
+    assert.same({ "No previous search", vim.log.levels.WARN }, notified[#notified])
+    -- the first match from the selected node down, then the next and previous
+    press "se<F2>l<F2><BS><F2><C-g><F2><C-t><F2><C-c>"
+    assert.same({ 2, 3, 3, 2, 3 }, seen)
+    -- cancelling goes back
+    assert.same({ 1, {} }, selected())
+    press "sE<CR>"
+    assert.same({ "No node matches E", vim.log.levels.WARN }, notified[#notified])
+    assert.same({ 1, {} }, selected())
+    -- where the search started is a step back
+    press "sJOIN<CR>"
+    assert.same({ 1, {} }, selected())
+    press "sthen<CR>"
+    assert.same({ 2, { 1 } }, selected())
+    press "k"
+    assert.same({ 1, {} }, selected())
+    -- an empty input searches for the next match
+    press "se<CR>"
+    assert.same({ 2, { 1 } }, selected())
+    press "/<CR>"
+    assert.same({ 3, { 2, 1 } }, selected())
+    -- hidden nodes don't match
+    press "k<Tab>/<CR>"
+    assert.same({ "No node matches e", vim.log.levels.WARN }, notified[#notified])
+    -- and the search leaves nothing behind
+    assert.same({}, vim.api.nvim_get_autocmds { event = "CmdlineChanged", pattern = "@" })
+    assert.equals("", vim.fn.maparg("<C-g>", "c"))
   end)
 
   it("selects the node whose label or lane is at the cursor", function()

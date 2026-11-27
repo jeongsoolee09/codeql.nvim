@@ -282,6 +282,8 @@ As the selection moves, the source location of the selected node is shown in ano
 
 `<Tab>` or `za` folds the nodes below the selected node into it, or unfolds them, and `<S-Tab>` or `zR` unfolds all of them. Only the nodes that can't be reached without going through a folded node are hidden, so in an AST that's the subtree of the node, and folding one branch of a CFG keeps the nodes after the branches join. A folded node is drawn as `+`, its label followed by how many nodes it hides, like `if (x) [+3]`. Moving into what a folded node hides, with `j`, `g<CR>` or a button, unfolds it, like moving into a fold in Vim.
 
+`s` or `/` searches the full labels of the nodes shown, selecting the first match from the selected node on, from top to bottom and left to right, as you type. While typing, `<C-g>` / `<C-t>` select the next or previous match like `'incsearch'`, the input turns red when nothing matches, and cancelling goes back to the node selected before. Case is ignored unless the input has upper case letters, and an empty input searches for the next match of the last search.
+
 `QL results path-graph`, or `gG` in the panel, shows the paths of the path-problem result at the cursor as a graph, its sources at the top and its sink at the bottom. Steps at the same location are a single node, so you can see where the paths of a result part ways and join again. With the cursor on a step of a path, its node is selected, and visiting a node goes to its step like the panel.
 
 `QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. Folding the selected node folds its subtree, and `l` moves into a folded subtree. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
@@ -294,6 +296,7 @@ While an AST graph is shown, moving the cursor in its source file selects the in
 - `J` / `<M-n>`, `K` / `<M-p>`: jump to the next or previous root, a node no edge leads down the diagram to, like the entry of a graph or of a separate part; `K` from inside a part selects its root
 - `<CR>`: visit the location of the node at the cursor, or select the node of a predecessor or successor in the description
 - `g<CR>`: pick a node to visit by its label
+- `s` / `/`: search the labels of the nodes, `<C-g>` / `<C-t>` for the next or previous match
 - `<LeftMouse>`: select the node of the label or lane clicked, or visit it when it is selected
 - `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
 - `t`: turn a tree to draw it from left to right, or top down
