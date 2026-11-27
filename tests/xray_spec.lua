@@ -151,8 +151,8 @@ local inst_dil = {
   "`TaintTracking::Global<Lib::Other>::Flow::p/0#4`()",
   "{ }",
   "",
-  "#select(int n)",
-  "{ }",
+  "#select(/* Lib::PathGraph<" .. G .. "::PathNode, " .. G .. "::PathGraph>::Node */ int n)",
+  "{ `TaintTracking::Global<Lib::Other>::Flow::p/0#4`() }",
 }
 
 local inst_ra = {
@@ -166,6 +166,10 @@ local inst_ra = {
   "",
   "EVALUATE NONRECURSIVE RELATION:",
   "  #select(int n) :- ",
+  "    return r1",
+  "",
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  `num#TaintTracking::Global<Lib::Other>::Flow::p/0#8`() :- ",
   "    return r1",
 }
 
@@ -378,6 +382,14 @@ describe("xray buffers", function()
     assert.is_true(vim.tbl_contains(marks(src, "codeql_xray"), "6-7 CodeqlXray1"))
   end)
 
+  it("drops the code of a definition renamed until it compiles again", function()
+    assert.is_true(vim.tbl_contains(lines(), "`Deep::Inner::big/2#0154355b`("))
+    local line = vim.api.nvim_buf_get_lines(src, 5, 6, false)[1]
+    vim.api.nvim_buf_set_lines(src, 5, 6, false, { (line:gsub("big%(", "bigger(")) })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = src })
+    assert.is_false(vim.tbl_contains(lines(), "`Deep::Inner::big/2#0154355b`("))
+  end)
+
   it("shows why the query doesn't compile", function()
     xray.show(state, {
       success = false,
@@ -469,6 +481,17 @@ describe("xray columns", function()
     assert.are.equal("#select#query(int b)", vim.api.nvim_get_current_line())
   end)
 
+  it("peeks at the same relation of the libraries in the other dump", function()
+    vim.cmd "2wincmd w"
+    local row = vim.fn.search "`Lib::helper"
+    vim.api.nvim_win_set_cursor(0, { row, 4 })
+    vim.api.nvim_feedkeys("gd", "x", false)
+    assert.are.equal("`Lib::helper/1#11`(int x)", vim.fn.getline(vim.fn.line "." + 1))
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal(ra_view.buf, vim.api.nvim_get_current_buf())
+    assert.are.equal("  `Lib::helper/1#11`(int x) :- ", vim.fn.getline(vim.fn.line "." + 1))
+  end)
+
   it("keeps the kind of a dump in a narrow bar", function()
     local bar = vim.api.nvim_eval_statusline(
       vim.wo[vim.fn.bufwinid(ra_view.buf)].winbar,
@@ -535,7 +558,7 @@ describe("xray instances", function()
         vim.fn.foldtextresult(1)
       )
       assert.are.equal(7, vim.fn.foldclosed(7))
-      assert.are.equal("#select(int n)", vim.fn.getline(vim.fn.foldclosedend(7) + 2))
+      assert.are.equal("#select(", vim.fn.getline(vim.fn.foldclosedend(7) + 2):sub(1, 8))
     end)
     -- and keeps an open one open
     vim.api.nvim_win_call(win, function()
@@ -547,6 +570,33 @@ describe("xray instances", function()
     end)
   end)
 
+  it("peeks at a relation of the libraries in the other dump, named differently", function()
+    vim.cmd "2wincmd w"
+    vim.api.nvim_win_set_cursor(0, { vim.fn.search "Lib::Other", 4 })
+    vim.api.nvim_feedkeys("gd", "x", false)
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal(ra_view.buf, vim.api.nvim_get_current_buf())
+    assert.are.equal(
+      "  `num#TaintTracking::Global<Lib::Other>::Flow::p/0#8`() :- ",
+      vim.fn.getline(vim.fn.line "." + 1)
+    )
+  end)
+
+  it("goes over a closed fold as one block", function()
+    vim.cmd "2wincmd w"
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_feedkeys("]]", "x", false)
+    assert.are.equal(7, vim.fn.line ".")
+    vim.api.nvim_feedkeys("]]", "x", false)
+    assert.are.equal("#select(", vim.fn.getline("."):sub(1, 8))
+    vim.api.nvim_feedkeys("[[[[", "x", false)
+    assert.are.equal(1, vim.fn.line ".")
+    -- and an open one as its blocks
+    vim.cmd "1foldopen"
+    vim.api.nvim_feedkeys("]]", "x", false)
+    assert.are.equal(4, vim.fn.line ".")
+  end)
+
   it("goes to the same relation in the other dump, named differently, opening its fold", function()
     vim.cmd "2wincmd w"
     vim.cmd "1foldopen"
@@ -556,5 +606,32 @@ describe("xray instances", function()
     assert.are.equal(-1, vim.fn.foldclosed ".")
     local row = vim.api.nvim_win_get_cursor(0)[1]
     assert.are.equal("  `num#" .. G .. "::p/0#9`(int x) :- ", vim.fn.getline(row + 1))
+  end)
+
+  it("highlights the types of an instantiated module in other code", function()
+    local ns = vim.api.nvim_create_namespace "codeql_xray_active"
+    local function mentions()
+      local out = {}
+      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(dil_view.buf, ns, 0, -1, { details = true })) do
+        if not m[4].end_row or m[4].end_row == m[2] then
+          table.insert(out, vim.api.nvim_buf_get_text(dil_view.buf, m[2], m[3], m[2], m[4].end_col, {})[1])
+        end
+      end
+      return out
+    end
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.same({ "/* Lib::PathGraph<" .. G .. "::PathNode, " .. G .. "::PathGraph>::Node */" }, mentions())
+    -- the flow only within the arguments of the type
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.same({}, mentions())
+    -- of the code of the last compile
+    local plain = vim.deepcopy(inst_dil)
+    plain[13] = "#select(int " .. string.rep("n", 300) .. ")"
+    xray.show(state, { success = true, DIL = plain, RA = inst_ra })
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.same({}, mentions())
   end)
 end)

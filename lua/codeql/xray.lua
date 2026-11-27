@@ -647,6 +647,28 @@ local function reveal(win, row)
   end
 end
 
+-- the comments of the code in VIEW, with their 0-based rows and columns, the
+-- definition of their code and the shapes of the modules instantiated along them
+local function comments(view)
+  if not view.comments then
+    view.comments = {}
+    for _, span in ipairs(view.spans) do
+      for row = span.first, span.last do
+        for first, body, last in (view.lines[row + 1] or ""):gmatch "()/%*(.-)%*/()" do
+          if body:find("<", 1, true) then
+            local _, found = shapes((body:gsub("%s", "")))
+            table.insert(
+              view.comments,
+              { row = row, first = first - 1, last = last - 1, def = span.def, shapes = found }
+            )
+          end
+        end
+      end
+    end
+  end
+  return view.comments
+end
+
 -- highlights DEF in the query and its code in every view, revealing them in
 -- the windows but the one of ORIGIN, "source" or a view, it was picked in
 local function activate(state, def, origin)
@@ -685,6 +707,19 @@ local function activate(state, def, origin)
             priority = 5000,
           })
           first = first or row - 1
+        end
+      end
+    end
+    -- and the types of the modules the query instantiates, in other code
+    if def.shape then
+      for _, c in ipairs(comments(view)) do
+        if c.def ~= def and vim.tbl_contains(c.shapes, def.shape) then
+          vim.api.nvim_buf_set_extmark(view.buf, active_ns, c.row, c.first, {
+            end_col = c.last,
+            hl_group = "CodeqlXrayActive",
+            priority = 5000,
+          })
+          first = first or c.row
         end
       end
     end
@@ -823,6 +858,7 @@ local function draw(state, view)
   end
   view.spans = spans
   view.lines = lines
+  view.comments = nil
   local win = window(view.buf)
   local open = {}
   if win then
@@ -891,13 +927,32 @@ local function remap(state)
   state.defs = M.outline(lines)
   state.users = M.users(lines, state.defs)
   state.coded = { DIL = {}, RA = {} }
-  state.mapped = {}
+  -- an edit seldom changes what the blocks map to, the keys of the definitions
+  local signature = table.concat(
+    vim.tbl_map(function(def)
+      return def.kind .. " " .. table.concat(def.keys, " ") .. " " .. (def.shape or "")
+    end, state.defs),
+    "\n"
+  )
+  local cache = state.map_cache
+  local same = cache and cache.blocks == state.blocks and cache.signature == signature
+  local index = {}
+  for i, def in ipairs(same and cache.defs or {}) do
+    index[def] = i
+  end
   for _, kind in ipairs { "DIL", "RA" } do
-    state.mapped[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
+    if same then
+      state.mapped[kind] = vim.tbl_map(function(m)
+        return { block = m.block, def = state.defs[index[m.def]] }
+      end, state.mapped[kind])
+    else
+      state.mapped[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
+    end
     for _, m in ipairs(state.mapped[kind]) do
       state.coded[kind][m.def] = true
     end
   end
+  state.map_cache = { blocks = state.blocks, signature = signature, defs = state.defs }
   -- the active definition is the one at the same place
   if state.active then
     state.active = M.def_at(state.defs, state.active.srow)
@@ -997,18 +1052,39 @@ local function name_at_cursor()
 end
 
 -- the block of the dump of KIND defining the relation NAME
-local function find_block(state, kind, name)
+-- the relation NAME without the prefixes, hashes and suffixes the DIL and the
+-- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
+local function bare(name)
+  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
+  local depth = 0
+  for i = 1, #name do
+    local c = name:sub(i, i)
+    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
+    if c == "#" and depth == 0 then
+      return name:sub(1, i - 1)
+    end
+  end
+  return name
+end
+
+-- the block of the dump of KIND defining the relation NAME, or else one of
+-- the same bare name when SIMILAR
+local function find_block(state, kind, name, similar)
   if not state.index[kind] then
     local index = {}
     for _, block in ipairs(state.blocks[kind]) do
       for _, n in ipairs(block.names) do
         index[n] = index[n] or block
+        index["bare:" .. bare(n)] = index["bare:" .. bare(n)] or block
       end
     end
     state.index[kind] = index
   end
   local index = state.index[kind]
-  return index[name] or index[(name:gsub("#prev_delta$", ""):gsub("#prev$", ""))]
+  return index[name]
+    or index[(name:gsub("#prev_delta$", ""):gsub("#prev$", ""))]
+    or similar and index["bare:" .. bare(name)]
+    or nil
 end
 
 local function span_at(view, row)
@@ -1055,34 +1131,25 @@ local function goto_source(state, view)
   end
 end
 
+-- goes to the next or previous block, a closed fold counting as one
 local function jump_block(view, direction)
-  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local function shown(row)
+    local fold = vim.fn.foldclosed(row + 1)
+    return fold == -1 and row or fold - 1
+  end
+  local row = shown(vim.api.nvim_win_get_cursor(0)[1] - 1)
   local target
   for _, span in ipairs(view.spans) do
-    if direction > 0 and span.first > row and not target then
-      target = span.first
-    elseif direction < 0 and span.first < row then
-      target = span.first
+    local first = shown(span.first)
+    if direction > 0 and first > row and not target then
+      target = first
+    elseif direction < 0 and first < row then
+      target = first
     end
   end
   if target then
     vim.api.nvim_win_set_cursor(0, { target + 1, 0 })
   end
-end
-
--- the relation NAME without the prefixes, hashes and suffixes the DIL and the
--- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
-local function bare(name)
-  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
-  local depth = 0
-  for i = 1, #name do
-    local c = name:sub(i, i)
-    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
-    if c == "#" and depth == 0 then
-      return name:sub(1, i - 1)
-    end
-  end
-  return name
 end
 
 -- the span of SPANS with the code of the definition of the span HERE,
@@ -1117,6 +1184,26 @@ local function other(state, view)
       local target
       if here and here.def then
         target = counterpart(v.spans, here)
+      elseif here and state.result then
+        -- a block of the libraries peeked at, peeked at in the other dump too
+        local block
+        for _, similar in ipairs { false, true } do
+          for _, name in ipairs(here.block.names) do
+            block = block or find_block(state, kind, name, similar)
+          end
+        end
+        local function shown()
+          for _, span in ipairs(v.spans) do
+            if span.block == block then
+              return span
+            end
+          end
+        end
+        if block and not shown() then
+          table.insert(state.peeks[kind], block)
+          render(state)
+        end
+        target = block and shown()
       end
       for _, span in ipairs(v.spans) do
         if not target and state.active and span.def == state.active then
