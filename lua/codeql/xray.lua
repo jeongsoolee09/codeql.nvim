@@ -508,7 +508,11 @@ local function set_winbar(state, view)
     table.insert(parts, string.format("%.1fs", state.elapsed or 0))
   end
   table.insert(parts, "<Tab> " .. other_kind(view.kind))
-  vim.wo[win][0].winbar = table.concat(parts, "  ·  "):gsub("%%", "%%%%")
+  local escaped = vim.tbl_map(function(part)
+    return (part:gsub("%%", "%%%%"))
+  end, parts)
+  -- a narrow window cuts the bar after the kind, not before it
+  vim.wo[win][0].winbar = escaped[1] .. "%<  ·  " .. table.concat(escaped, "  ·  ", 2)
 end
 
 -- the definitions with code in either dump, numbered by their colors
@@ -851,6 +855,23 @@ local function jump_block(view, direction)
   end
 end
 
+-- the span of SPANS with the code of the definition of the span HERE,
+-- preferring the one of the same relation
+local function counterpart(spans, here)
+  local first
+  for _, span in ipairs(spans) do
+    if span.def == here.def then
+      for _, name in ipairs(span.block.names) do
+        if vim.tbl_contains(here.block.names, name) then
+          return span
+        end
+      end
+      first = first or span
+    end
+  end
+  return first
+end
+
 -- goes to the view of the other dump at the code of the same definition,
 -- or shows the other dump in VIEW when it's the only one
 local function other(state, view)
@@ -858,12 +879,19 @@ local function other(state, view)
   for _, v in ipairs(state.views) do
     local win = v.kind == kind and window(v.buf)
     if win then
-      vim.api.nvim_set_current_win(win)
+      local here = span_at(view, vim.api.nvim_win_get_cursor(0)[1] - 1)
+      local target
+      if here and here.def then
+        target = counterpart(v.spans, here)
+      end
       for _, span in ipairs(v.spans) do
-        if state.active and span.def == state.active then
-          vim.api.nvim_win_set_cursor(win, { span.first + 1, 0 })
-          break
+        if not target and state.active and span.def == state.active then
+          target = span
         end
+      end
+      vim.api.nvim_set_current_win(win)
+      if target then
+        vim.api.nvim_win_set_cursor(win, { target.first + 1, 0 })
       end
       return
     end
