@@ -22,7 +22,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 ## Requirements
 
 - [neovim](https://github.com/neovim/neovim)
-- [ugrep](https://github.com/Genivia/ugrep)
+- [ugrep](https://github.com/Genivia/ugrep) (optional): to grep the source archive with `:QL database grep`
 - [graphviz](https://graphviz.org) (optional): to render graphs as images
 
 ## Install

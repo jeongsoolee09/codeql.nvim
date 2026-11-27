@@ -165,6 +165,21 @@ local zip_grep_previewer = defaulter(function(opts)
   }
 end)
 
+-- shows the line of the archive file of the grep match ENTRY in TARGET_WINID
+function M.visit_match(entry, target_winid)
+  local bufname = string.format("ql://%s", entry.filename)
+  local opts = { line = entry.lnum, target_winid = target_winid }
+  local bufnr = vim.fn.bufnr(bufname)
+  if bufnr > -1 then
+    vim.api.nvim_win_set_buf(target_winid, bufnr)
+    util.jump_to_line(opts)
+  else
+    bufnr = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(bufnr, bufname)
+    util.open_from_archive(bufnr, entry.filename, opts)
+  end
+end
+
 local function zip_grep(opts)
   opts = opts or {}
 
@@ -191,8 +206,7 @@ local function zip_grep(opts)
       opts.archive,
     }
 
-    local cmd = vim.tbl_flatten { args }
-    return cmd
+    return args
   end
 
   local target_winid = vim.api.nvim_get_current_win()
@@ -207,22 +221,7 @@ local function zip_grep(opts)
         action_set.select:replace(function(prompt_bufnr)
           local entry = action_state.get_selected_entry(prompt_bufnr)
           actions.close(prompt_bufnr)
-
-          local bufname = string.format("ql://%s", entry.filename)
-          local oopts = {
-            line = entry.lnum,
-            target_winid = target_winid,
-          }
-          if vim.fn.bufnr(bufname) > -1 then
-            vim.api.nvim_command(string.format("buffer %s", bufname))
-            if opts.line then
-              util.jump_to_line(oopts)
-            end
-          else
-            local bufnr = vim.api.nvim_create_buf(false, true)
-            vim.api.nvim_buf_set_name(bufnr, bufname)
-            util.open_from_archive(bufnr, entry.filename, oopts)
-          end
+          M.visit_match(entry, target_winid)
         end)
         return true
       end,
@@ -231,17 +230,15 @@ local function zip_grep(opts)
 end
 
 function M.grep_source()
-  local ok = require("telescope").load_extension "zip_grep"
-  if ok then
-    local db = config.database
-    if not db then
-      util.err_message "Missing database. Use `:QL db set` command"
-      return
-    else
-      zip_grep {
-        archive = db.sourceArchiveZip,
-      }
-    end
+  local db = config.database
+  if not db then
+    util.err_message "Missing database. Use `:QL db set` command"
+  elseif vim.fn.executable "ugrep" == 0 then
+    util.err_message "Grepping the source archive needs ugrep, see https://github.com/Genivia/ugrep"
+  else
+    zip_grep {
+      archive = db.sourceArchiveZip,
+    }
   end
 end
 
