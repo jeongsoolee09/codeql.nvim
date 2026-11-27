@@ -1011,21 +1011,42 @@ local function unfollow(state)
 end
 
 -- shows the source of the selected node of the diagram of STATE in another
--- window, highlighted, without leaving the graph
+-- window, highlighted, without leaving the graph.  When the node was
+-- selected from the source of an AST, see `M.open_ast`, the highlight
+-- moves there, quietly: the source window keeps its cursor and view.
 local function follow(state)
   unfollow(state)
   local node = state.format == "text" and state.nodes and state.nodes[state.selected]
   if
     (config.values.graph or {}).follow_source == false
     or not (node and node.url and node.url.startLine and node.url.startLine > 0)
-    or vim.api.nvim_get_current_buf() ~= state.bufnr
   then
+    return
+  end
+  local current = vim.api.nvim_get_current_buf()
+  if current == state.source then
+    -- bqrs end columns are inclusive
+    util.highlight_range(current, {
+      range_ns = follow_ns,
+      hl_group = "CodeqlFollowSource",
+      startLine = node.url.startLine,
+      startColumn = node.url.startColumn,
+      endLine = node.url.endLine,
+      endColumn = node.url.endColumn + 1,
+    })
+    state.followed = current
+    return
+  elseif current ~= state.bufnr then
     return
   end
   local win, target = vim.api.nvim_get_current_win(), source_window(state)
   jump(node, { target_winid = target, stay_in_panel = true, range_ns = follow_ns, hl_group = "CodeqlFollowSource" })
   if vim.api.nvim_win_is_valid(target) then
     state.followed = vim.api.nvim_win_get_buf(target)
+    if state.followed == state.source then
+      -- not a move to select the node at
+      state.synced = vim.api.nvim_win_get_cursor(target)
+    end
   end
   if vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_set_current_win(win)
@@ -1877,10 +1898,39 @@ end
 
 local ast_graphs
 
+-- selects the innermost node at the cursor of the SOURCE buffer of the AST
+-- graph of BUFNR, when it is shown, or the folded node hiding it.  Returns
+-- true when the graph is gone, to stop following SOURCE.
+local function sync(bufnr, source)
+  local state = graphs[bufnr]
+  if not state or state.source ~= source then
+    return true
+  end
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  if state.format ~= "text" or #windows(bufnr) == 0 or vim.deep_equal(cursor, state.synced) then
+    return
+  end
+  state.synced = cursor
+  local position, id = { cursor[1], cursor[2] + 1 }, nil
+  -- nodes are numbered in preorder, so the innermost node is the last one
+  for i, node in ipairs(state.nodes or {}) do
+    if contains(node.url, position) then
+      id = i
+    end
+  end
+  if id then
+    id = nearest_shown(state, id)
+    if id ~= state.selected then
+      select(state, id)
+    end
+  end
+end
+
 -- shows the AST ROOTS of the file NAME, see `codeql.ast.build_ast`, as a
 -- compact graph, with the innermost node containing POSITION, a { line,
--- column } pair, selected
-function M.open_ast(roots, name, position)
+-- column } pair, selected.  While the graph is shown, moving the cursor in
+-- the SOURCE buffer of the file selects the innermost node at the cursor.
+function M.open_ast(roots, name, position, source)
   if not ast_graphs then
     ast_graphs = vim.fn.fnamemodify(vim.fn.tempname(), ":h") .. "/codeql-ast-graphs"
     vim.fn.mkdir(ast_graphs, "p")
@@ -1888,11 +1938,22 @@ function M.open_ast(roots, name, position)
   local text, nodes, selected = M.ast_graph(roots, position)
   local dot_path = string.format("%s/ast-%s.dot", ast_graphs, vim.fn.fnamemodify(name, ":t"))
   vim.fn.writefile(vim.split(text, "\n", { plain = true }), dot_path)
-  return M.open(dot_path, nodes, {
+  local bufnr = M.open(dot_path, nodes, {
     compact = true,
     selected = selected,
     direction = (config.values.graph or {}).ast_direction or "right",
   })
+  if source and (config.values.graph or {}).ast_sync ~= false then
+    graphs[bufnr].source = source
+    vim.api.nvim_create_autocmd("CursorMoved", {
+      group = vim.api.nvim_create_augroup("codeql_ast_graph_sync_" .. source, {}),
+      buffer = source,
+      callback = function()
+        return sync(bufnr, source)
+      end,
+    })
+  end
+  return bufnr
 end
 
 -- returns the dot source of the graph of the PATHS of a path-problem result,

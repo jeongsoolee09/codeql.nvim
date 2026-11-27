@@ -49,6 +49,9 @@ function M.setup(opts)
       -- "right" draws ASTs from left to right, roots at the left, and "down"
       -- top down like other graphs, `t` turns the diagram
       ast_direction = "right",
+      -- moving the cursor in the source of an AST graph selects the innermost
+      -- node at the cursor
+      ast_sync = true,
       -- the image format cycled to when graphviz is installed
       image_format = "svg",
     },

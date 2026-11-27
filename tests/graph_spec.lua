@@ -310,6 +310,63 @@ describe("AST graphs", function()
     vim.cmd "silent! %bwipeout!"
   end)
 
+  it("select the innermost node at the cursor of their source, quietly", function()
+    vim.cmd "silent! %bwipeout!"
+    config.values.graph = { format = "text", follow_source = true }
+    local panel = require "codeql.panel"
+    local jump_to_node, followed = panel.jump_to_node, 0
+    panel.jump_to_node = function(node, opts)
+      followed = followed + 1
+      -- like the panel, which goes to the start of the node
+      local cursor = { node.url.startLine, node.url.startColumn - 1 }
+      pcall(vim.api.nvim_win_set_cursor, opts.target_winid, cursor)
+    end
+    local source = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(source, 0, -1, false, { 'f("x")', "g;" })
+    local source_win = vim.api.nvim_get_current_win()
+    local bufnr = graph.open_ast(roots, "/src/a.js", { 2, 1 }, source)
+    local graph_win = vim.api.nvim_get_current_win()
+    local state = graph._state(bufnr)
+    assert.equals(5, state.selected)
+    assert.equals(1, followed)
+    local ns = vim.api.nvim_get_namespaces().codeql_graph_follow
+    local function move(row, column)
+      vim.api.nvim_set_current_win(source_win)
+      vim.api.nvim_win_set_cursor(source_win, { row, column })
+      vim.api.nvim_exec_autocmds("CursorMoved", { buffer = source })
+      -- the source keeps its cursor
+      assert.same({ row, column }, vim.api.nvim_win_get_cursor(source_win))
+      local marks = vim.api.nvim_buf_get_extmarks(source, ns, 0, -1, { details = true })
+      return state.selected, marks[1] and { marks[1][2], marks[1][3], marks[1][4].end_col }
+    end
+    assert.same({ 2, { 0, 0, 1 } }, { move(1, 0) })
+    assert.same({ 1, { 0, 0, 6 } }, { move(1, 5) })
+    assert.same({ 4, { 0, 2, 5 } }, { move(1, 3) })
+    -- entering the source where following the graph left its cursor keeps
+    -- what was selected in the graph
+    vim.api.nvim_set_current_win(graph_win)
+    vim.api.nvim_feedkeys("K", "mx", false)
+    assert.equals(1, state.selected)
+    vim.api.nvim_set_current_win(source_win)
+    assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(source_win))
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = source })
+    assert.equals(1, state.selected)
+    -- only selecting in the graph shows the source in another window
+    assert.equals(2, followed)
+    -- a node inside a folded subtree selects the folded node
+    vim.api.nvim_set_current_win(graph_win)
+    vim.api.nvim_feedkeys("zM", "mx", false)
+    assert.equals(5, (move(2, 0)))
+    assert.equals(1, (move(1, 3)))
+    assert.equals("  [CallExpr] [+3]", vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)[1])
+    -- the source stops following the graph once it's gone
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    move(2, 0)
+    assert.same({}, vim.api.nvim_get_autocmds { event = "CursorMoved", buffer = source })
+    panel.jump_to_node = jump_to_node
+    vim.cmd "silent! %bwipeout!"
+  end)
+
   it("show the selected node in bold red, whatever the colorscheme and background", function()
     local function selected()
       local hl = vim.api.nvim_get_hl(0, { name = "CodeqlGraphSelected" })
