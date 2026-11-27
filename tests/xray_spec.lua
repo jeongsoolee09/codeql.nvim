@@ -784,6 +784,20 @@ describe("xray columns", function()
         { " · ×250 blowup", "CodeqlXrayBlowup" },
         { "  was 40 ms · 30 rows", "CodeqlXrayWas" },
       }, text)
+      -- beside its definition in the query too, and none beside one inlined
+      local function src_marks(r)
+        local out = {}
+        for _, m in ipairs(vim.api.nvim_buf_get_extmarks(src, cost, { r, 0 }, { r, -1 }, { details = true })) do
+          vim.list_extend(out, m[4].virt_text)
+        end
+        return out
+      end
+      assert.are.same(text, src_marks(11))
+      assert.are.same({}, src_marks(21))
+      -- compiled again without its code: nothing it cost
+      xray.show(state, { success = true, DIL = {}, RA = {}, messages = {} })
+      assert.are.same({}, src_marks(11))
+      xray.show(state, { success = true, DIL = dil, RA = ra, messages = {} })
       -- 600 tuples for 10 rows, of the plan evaluated
       assert.are.same({ "600 ", "CodeqlXrayBlowup" }, below[2][1])
       local win = vim.fn.bufwinid(ra_view.buf)

@@ -1048,6 +1048,44 @@ local function blowup_text(sum)
   return sum.blowup >= performance.threshold() and " · " .. performance.times(sum.blowup) .. " blowup" or ""
 end
 
+-- the cost SUM of relations, with its blowup, beside the cost BEFORE
+local function cost_chunks(sum, before)
+  local text = { { "⏱ " .. cost_text(sum), "CodeqlXrayCost" } }
+  if blowup_text(sum) ~= "" then
+    text[#text + 1] = { blowup_text(sum), "CodeqlXrayBlowup" }
+  end
+  if before then
+    text[#text + 1] = { "  was " .. cost_text(before) .. blowup_text(before), "CodeqlXrayWas" }
+  end
+  return text
+end
+
+-- tells beside each definition of the query what its relations cost in the
+-- last run, and in the run before
+local function decorate_source(state)
+  vim.api.nvim_buf_clear_namespace(state.src, cost_ns, 0, -1)
+  if not state.costs or not state.result then
+    return
+  end
+  local names = {}
+  for _, kind in ipairs { "DIL", "RA" } do
+    for _, m in ipairs(state.mapped[kind] or {}) do
+      names[m.def] = names[m.def] or {}
+      vim.list_extend(names[m.def], m.block.names)
+    end
+  end
+  for _, def in ipairs(state.defs) do
+    local sum = names[def] and sum_costs(state.costs, names[def])
+    if sum then
+      local before = state.before and sum_costs(state.before, names[def])
+      vim.api.nvim_buf_set_extmark(state.src, cost_ns, def.srow, 0, {
+        virt_text = cost_chunks(sum, before),
+        strict = false,
+      })
+    end
+  end
+end
+
 -- tells the time, rows and tuples of the relations of VIEW the last run of
 -- the query took, showing the plan it evaluated where it isn't the dumped one
 local function decorate(state, view)
@@ -1076,14 +1114,7 @@ local function decorate(state, view)
     if sum then
       -- the return line of an RA block, the closing brace of a DIL one: the
       -- header is too long to see the end of in a column
-      local text = { chunk("⏱ " .. cost_text(sum)) }
-      if blowup_text(sum) ~= "" then
-        text[#text + 1] = { blowup_text(sum), "CodeqlXrayBlowup" }
-      end
-      if before then
-        text[#text + 1] = { "  was " .. cost_text(before) .. blowup_text(before), "CodeqlXrayWas" }
-      end
-      vim.api.nvim_buf_set_extmark(view.buf, cost_ns, span.last, 0, { virt_text = text })
+      vim.api.nvim_buf_set_extmark(view.buf, cost_ns, span.last, 0, { virt_text = cost_chunks(sum, before) })
     end
     if sum and view.kind == "RA" then
       local pipelines = {}
@@ -1325,6 +1356,7 @@ local function render(state)
     draw(state, view)
   end
   paint(state)
+  decorate_source(state)
   activate(state, state.active, "source")
 end
 
@@ -1909,6 +1941,7 @@ local function load_costs(state, entry)
         decorate(state, view)
         set_winbar(state, view)
       end
+      decorate_source(state)
     end)
   end
   local previous = performance.previous(entry)
