@@ -6,6 +6,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace "codeql_xray"
 local active_ns = vim.api.nvim_create_namespace "codeql_xray_active"
+local peer_ns = vim.api.nvim_create_namespace "codeql_xray_peer"
 
 -- the background colors of the definitions, pastel on light backgrounds
 local palette = {
@@ -26,6 +27,7 @@ local function set_highlights(force)
   local visual = vim.api.nvim_get_hl(0, { name = "Visual", link = false })
   vim.api.nvim_set_hl(0, "CodeqlXrayActive", { default = true, bg = visual.bg, ctermbg = visual.ctermbg, bold = true })
   vim.api.nvim_set_hl(0, "CodeqlXrayNone", { default = true, link = "Comment" })
+  vim.api.nvim_set_hl(0, "CodeqlXrayPeer", { default = true, link = "Special" })
 end
 set_highlights()
 local highlights_group = vim.api.nvim_create_augroup("codeql_xray_highlights", {})
@@ -859,6 +861,8 @@ local function draw(state, view)
   view.spans = spans
   view.lines = lines
   view.comments = nil
+  view.current = nil
+  vim.api.nvim_buf_clear_namespace(view.buf, peer_ns, 0, -1)
   local win = window(view.buf)
   local open = {}
   if win then
@@ -883,6 +887,7 @@ local function draw(state, view)
       vim.wo[0][0].foldmethod = "manual"
       vim.wo[0][0].foldtext = "v:lua.require'codeql.xray'.foldtext()"
       vim.wo[0][0].foldenable = true
+      vim.wo[0][0].signcolumn = "yes:1"
       vim.cmd "normal! zE"
       for _, fold in ipairs(view.folds) do
         vim.cmd(string.format("%d,%dfold", fold.first + 1, fold.last + 1))
@@ -1154,7 +1159,7 @@ end
 
 -- the span of SPANS with the code of the definition of the span HERE,
 -- preferring the one of the same relation, then of the same bare relation
-local function counterpart(spans, here)
+local function counterpart(spans, here, strict)
   local first, similar
   local bares = vim.tbl_map(bare, here.block.names)
   for _, span in ipairs(spans) do
@@ -1170,7 +1175,45 @@ local function counterpart(spans, here)
       first = first or span
     end
   end
-  return similar or first
+  return similar or not strict and first or nil
+end
+
+-- marks the block of the relation at the cursor in VIEW, and the block of
+-- the same relation in the other views, showing it
+local function follow(state, view, span)
+  for _, v in ipairs(state.views) do
+    vim.api.nvim_buf_clear_namespace(v.buf, peer_ns, 0, -1)
+  end
+  if not span then
+    return
+  end
+  local function mark(v, target)
+    for row = target.first, target.last do
+      vim.api.nvim_buf_set_extmark(v.buf, peer_ns, row, 0, {
+        sign_text = "▌",
+        sign_hl_group = "CodeqlXrayPeer",
+        priority = 100,
+        strict = false,
+      })
+    end
+  end
+  mark(view, span)
+  for _, v in ipairs(state.views) do
+    local target = v ~= view and counterpart(v.spans, span, true)
+    local win = target and window(v.buf)
+    if target then
+      mark(v, target)
+    end
+    if win then
+      vim.api.nvim_win_call(win, function()
+        if vim.fn.foldclosed(target.first + 1) ~= -1 then
+          vim.api.nvim_win_set_cursor(win, { target.first + 1, 0 })
+          vim.cmd "normal! zv"
+        end
+      end)
+      reveal(win, target.first)
+    end
+  end
 end
 
 -- goes to the view of the other dump at the code of the same definition,
@@ -1312,6 +1355,13 @@ local function add_view(state, kind, name)
       local def = span and span.def
       if def and def ~= state.active then
         activate(state, def, view)
+      end
+      if span and vim.fn.foldclosed(span.first + 1) ~= -1 then
+        span = nil
+      end
+      if span ~= view.current then
+        view.current = span
+        follow(state, view, span)
       end
     end,
   })
