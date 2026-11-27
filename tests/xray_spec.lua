@@ -44,7 +44,6 @@ describe("xray outline", function()
     assert.are.same({
       "predicate Inner::big/2 4-5",
       "class Inner::Big 7-14",
-      "charpred Inner::Big 9-9",
       "predicate Inner::Big.lines/0 11-13",
       "newtype TKind,TA,TB 17-17",
       "predicate files/2,query:files 19-19",
@@ -56,7 +55,8 @@ describe("xray outline", function()
 
   it("picks the innermost definition at a row", function()
     local defs = xray.outline(source)
-    assert.are.equal("charpred", xray.def_at(defs, 9).kind)
+    -- the characteristic predicate is part of its class
+    assert.are.equal("class", xray.def_at(defs, 9).kind)
     assert.are.equal("class", xray.def_at(defs, 8).kind)
     assert.are.equal("Inner::Big.lines/0", xray.def_at(defs, 12).keys[1])
     assert.is_nil(xray.def_at(defs, 16))
@@ -162,9 +162,9 @@ describe("xray dumps", function()
         return m.def.keys[1]
       end, mapped)
     )
-    -- a characteristic predicate is named by its class
-    local charpred = xray.map({ { first = 1, last = 1, names = { "Deep::Inner::Big#33" } } }, "Deep", defs)
-    assert.are.equal("charpred", charpred[1].def.kind)
+    -- a class compiles to one relation with its characteristic predicate
+    local class = xray.map({ { first = 1, last = 1, names = { "Deep::Inner::Big#33" } } }, "Deep", defs)
+    assert.are.equal("class", class[1].def.kind)
   end)
 end)
 
@@ -241,7 +241,6 @@ describe("xray buffers", function()
     vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
     src_marks = marks(src, "codeql_xray")
     assert.is_false(vim.tbl_contains(src_marks, "7 no RA: inlined"))
-    assert.is_true(vim.tbl_contains(src_marks, "9 no RA: inlined"))
   end)
 
   it("highlights the code of the definition at the cursor, and the other way around", function()
