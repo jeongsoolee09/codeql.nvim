@@ -232,6 +232,10 @@ describe("AST graphs", function()
     assert.equals(4, state.selected)
     -- the cursor is on the label of the selected node
     assert.same({ 2, #"             └─(Arguments)───" }, vim.api.nvim_win_get_cursor(0))
+    -- whose brackets aren't matched, which would only outshine it
+    vim.cmd "runtime plugin/matchparen.vim"
+    vim.cmd "doautocmd CursorMoved"
+    assert.same({}, vim.fn.getmatches())
     assert.equals(3, press "h")
     assert.equals(1, press "h")
     assert.equals(2, press "l")
