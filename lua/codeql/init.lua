@@ -741,6 +741,12 @@ local commands = {
         require("codeql.alerts").pick_location()
       end,
     },
+    ["path-graph"] = {
+      description = "Show the paths of the path-problem result at the cursor as a graph",
+      handler = function()
+        require("codeql.panel").path_graph()
+      end,
+    },
   },
   alert = {
     next = {

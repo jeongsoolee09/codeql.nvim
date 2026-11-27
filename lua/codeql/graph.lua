@@ -858,6 +858,10 @@ end
 -- shows the location of NODE of a graph like a result of the panel, see
 -- `panel.jump_to_node` for OPTS
 local function jump(node, opts)
+  if node.panel then
+    -- the panel node the graph node was made from
+    return require("codeql.panel").jump_to_node(node.panel, opts)
+  end
   -- bqrs end columns are inclusive, panel nodes use exclusive ones
   local url = vim.deepcopy(node.url)
   if url.endColumn then
@@ -1671,6 +1675,71 @@ function M.open_ast(roots, name, position)
     selected = selected,
     direction = (config.values.graph or {}).ast_direction or "right",
   })
+end
+
+-- returns the dot source of the graph of the PATHS of a path-problem result,
+-- lists of panel nodes from source to sink, then its nodes, made from those
+-- panel nodes, and the id of the node of the panel node STEP if any. Steps at
+-- the same location are one node, so where paths part ways and join again
+-- shows as branches, steps without one are nodes of their own.
+function M.paths_graph(paths, step)
+  local lines, edges, nodes = { "digraph {" }, {}, {}
+  local by_location, by_step, linked = {}, {}, {}
+  for _, path in ipairs(paths) do
+    local previous
+    -- the message of the result ends the path without a location
+    for _, s in ipairs(path) do
+      if s.url then
+        local url = s.url
+        -- regions may span whole lines, without columns
+        local key = s.visitable
+          and string.format("%s:%s:%s:%s:%s", s.filename, url.startLine, url.startColumn, url.endLine, url.endColumn)
+        local id = key and by_location[key]
+        if not id then
+          local located = nil
+          if key then
+            -- panel nodes have exclusive end columns, graph nodes bqrs ones
+            located = vim.deepcopy(url)
+            if located.endColumn and located.endColumn > 0 then
+              located.endColumn = located.endColumn - 1
+            end
+          end
+          table.insert(nodes, { label = normalize(s.label), url = located, panel = s })
+          id = #nodes
+          if key then
+            by_location[key] = id
+          end
+          local text = nodes[id].label:gsub('[\\"]', "\\%0")
+          table.insert(lines, string.format('  %d["label"="%s"; ];', id - 1, text))
+        end
+        by_step[s] = id
+        local edge = previous and previous .. "->" .. id
+        if edge and previous ~= id and not linked[edge] then
+          linked[edge] = true
+          table.insert(edges, string.format("  %d -> %d[];", previous - 1, id - 1))
+        end
+        previous = id
+      end
+    end
+  end
+  vim.list_extend(lines, edges)
+  table.insert(lines, "}")
+  return table.concat(lines, "\n"), nodes, step and by_step[step]
+end
+
+local path_graphs
+
+-- shows the PATHS of a path-problem result as a graph named NAME, with the
+-- node of the panel node STEP selected, see `M.paths_graph`
+function M.open_paths(paths, step, name)
+  if not path_graphs then
+    path_graphs = vim.fn.fnamemodify(vim.fn.tempname(), ":h") .. "/codeql-path-graphs"
+    vim.fn.mkdir(path_graphs, "p")
+  end
+  local text, nodes, selected = M.paths_graph(paths, step)
+  local dot_path = string.format("%s/paths-%s.dot", path_graphs, (name:gsub("[^%w.]+", "-")))
+  vim.fn.writefile(vim.split(text, "\n", { plain = true }), dot_path)
+  return M.open(dot_path, nodes, { selected = selected })
 end
 
 -- the state of the graph buffer BUFNR, for tests
