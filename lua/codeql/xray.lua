@@ -10,21 +10,53 @@ local peer_ns = vim.api.nvim_create_namespace "codeql_xray_peer"
 local diff_ns = vim.api.nvim_create_namespace "codeql_xray_diff"
 local cost_ns = vim.api.nvim_create_namespace "codeql_xray_cost"
 
--- the background colors of the definitions, pastel on light backgrounds
+-- the background colors of the definitions, pastel on light backgrounds; past
+-- these, more are made with the hues spread by the golden ratio
 local palette = {
   dark = { "#1f3548", "#3d2a48", "#21402f", "#463a22", "#48262f", "#2f3f1f" },
   light = { "#dbe8f6", "#ecdff6", "#dcf3e4", "#f6ecd8", "#f7dde4", "#e8f3d6" },
 }
 
+local function hsl(h, s, l)
+  local function channel(n)
+    local k = (n + h * 12) % 12
+    local a = s * math.min(l, 1 - l)
+    return math.floor((l - a * math.max(-1, math.min(k - 3, 9 - k, 1))) * 255 + 0.5)
+  end
+  return string.format("#%02x%02x%02x", channel(0), channel(8), channel(4))
+end
+
+-- the I-th color for the BACKGROUND, each different from those before it
+local function color(i, background)
+  local colors = palette[background]
+  while #colors < i do
+    local n, bg = #colors, nil
+    repeat
+      n = n + 1
+      local hue = (0.58 + n * 0.618034) % 1
+      bg = background == "light" and hsl(hue, 0.6, 0.91) or hsl(hue, 0.4, 0.21)
+    until not vim.tbl_contains(colors, bg)
+    colors[#colors + 1] = bg
+  end
+  return colors[i]
+end
+
+-- the number of colors with highlight groups
+local defined = #palette.dark
+
+local function define_color(i, force)
+  local background = vim.o.background == "light" and "light" or "dark"
+  local other = background == "light" and "dark" or "light"
+  local name = "CodeqlXray" .. i
+  -- a color of the other background is ours to replace, one set by the user stays
+  local current = vim.api.nvim_get_hl(0, { name = name }).bg
+  local ours = current and string.format("#%06x", current) == color(i, other)
+  vim.api.nvim_set_hl(0, name, { default = not (force and ours) or nil, bg = color(i, background) })
+end
+
 local function set_highlights(force)
-  local colors = palette[vim.o.background == "light" and "light" or "dark"]
-  local others = palette[vim.o.background == "light" and "dark" or "light"]
-  for i, bg in ipairs(colors) do
-    local name = "CodeqlXray" .. i
-    -- a color of the other background is ours to replace, one set by the user stays
-    local current = vim.api.nvim_get_hl(0, { name = name }).bg
-    local ours = current and string.format("#%06x", current) == others[i]
-    vim.api.nvim_set_hl(0, name, { default = not (force and ours) or nil, bg = bg })
+  for i = 1, defined do
+    define_color(i, force)
   end
   local visual = vim.api.nvim_get_hl(0, { name = "Visual", link = false })
   vim.api.nvim_set_hl(0, "CodeqlXrayActive", { default = true, bg = visual.bg, ctermbg = visual.ctermbg, bold = true })
@@ -769,17 +801,22 @@ local function set_winbar(state, view)
   vim.wo[win][0].winbar = escaped[1] .. "  ·  %<" .. table.concat(escaped, "  ·  ", 2)
 end
 
--- the definitions with code in either dump, numbered by their colors
+-- the definitions with code in either dump, numbered by their colors, one
+-- color each
 local function colors(state)
   local numbers, n = {}, 0
   for _, def in ipairs(state.defs) do
     for _, kind in ipairs { "DIL", "RA" } do
       if state.coded[kind][def] and not numbers[def] then
-        numbers[def] = n % #palette.dark + 1
         n = n + 1
+        numbers[def] = n
       end
     end
   end
+  for i = defined + 1, n do
+    define_color(i)
+  end
+  defined = math.max(defined, n)
   return numbers
 end
 

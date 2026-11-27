@@ -428,6 +428,40 @@ describe("xray buffers", function()
   end)
 end)
 
+describe("xray colors", function()
+  it("colors each definition differently, and its code in the dumps the same", function()
+    local lines, dil = {}, {}
+    for i = 1, 8 do
+      lines[#lines + 1] = string.format("predicate p%d() { any() }", i)
+      vim.list_extend(dil, { string.format("`Many::p%d/0#%d`()", i, i), "{ }", "" })
+    end
+    local state, src = open_xray({ "DIL" }, "Many", lines, { DIL = dil, RA = {} })
+    local function groups(buf)
+      local out = {}
+      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_create_namespace "codeql_xray", 0, -1, {
+        details = true,
+      })) do
+        if m[4].hl_group then
+          out[#out + 1] = m[4].hl_group
+        end
+      end
+      return out
+    end
+    local ql, code = groups(src), groups(state.views[1].buf)
+    assert.are.equal(8, #ql)
+    assert.are.same(ql, code)
+    local backgrounds = {}
+    for _, group in ipairs(ql) do
+      local bg = vim.api.nvim_get_hl(0, { name = group }).bg
+      assert.is_not_nil(bg)
+      assert.is_nil(backgrounds[bg], group)
+      backgrounds[bg] = true
+    end
+    xray.close(src)
+    vim.cmd("bwipeout! " .. src)
+  end)
+end)
+
 describe("xray columns", function()
   local state, src, dil_view, ra_view
 
