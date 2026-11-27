@@ -834,6 +834,22 @@ local function warn(msg)
   vim.notify(msg, vim.log.levels.WARN, { title = "CodeQL" })
 end
 
+-- puts the cursor of WIN on the node at ROW and COLUMN of a graph, and
+-- when the node or its label ending at byte TO was out of view, centers
+-- the node like Emacs does with point, so that what is around it shows
+local function show(win, row, column, to)
+  vim.api.nvim_win_call(win, function()
+    local leftcol = vim.fn.winsaveview().leftcol
+    vim.api.nvim_win_set_cursor(win, { row, column })
+    local line = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1] or ""
+    local from, to = vim.fn.strdisplaywidth(line:sub(1, column)), vim.fn.strdisplaywidth(line:sub(1, to))
+    local width = vim.api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff
+    if from < leftcol or to > leftcol + width then
+      vim.fn.winrestview { leftcol = math.max(0, from - math.floor(width / 2)) }
+    end
+  end)
+end
+
 -- returns the previous window or else another one of the tab that is not
 -- EXCEPT and not showing BUFNR, the panel or a float
 local function other_window(bufnr, except)
@@ -1009,7 +1025,7 @@ local function select(state, id, trail)
   render_details(state)
   set_winbar(state)
   for _, win in ipairs(windows(state.bufnr)) do
-    vim.api.nvim_win_set_cursor(win, { row, column })
+    show(win, row, column, span.to)
   end
   follow(state)
 end

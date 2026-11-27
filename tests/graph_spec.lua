@@ -799,6 +799,36 @@ describe("graph viewer", function()
     assert.equals(3, #vim.api.nvim_tabpage_list_wins(0))
   end)
 
+  it("scrolls to the selected node when it is out of view, centering it", function()
+    local t = { "digraph {" }
+    for i = 0, 29 do
+      table.insert(t, string.format('  %d["label"="node%d"; ];', i, i))
+      if i > 0 then
+        table.insert(t, string.format("  %d -> %d[];", i - 1, i))
+      end
+    end
+    table.insert(t, "}")
+    -- a chain is a tree, drawn from left to right as one long row
+    bufnr = graph.open(write(table.concat(t, "\n")), nil, { direction = "right" })
+    state = graph._state(bufnr)
+    local width = vim.api.nvim_win_get_width(0) - vim.fn.getwininfo(vim.api.nvim_get_current_win())[1].textoff
+    local scrolls, leftcol = 0, 0
+    for _ = 1, 25 do
+      press "l"
+      local line, column = lines()[1], vim.api.nvim_win_get_cursor(0)[2]
+      local from = vim.fn.strdisplaywidth(line:sub(1, column))
+      local to = vim.fn.strdisplaywidth(line:sub(1, state.labels[state.selected].to))
+      local view = vim.fn.winsaveview().leftcol
+      assert.is_true(from >= view and to <= view + width)
+      if view ~= leftcol then
+        scrolls, leftcol = scrolls + 1, view
+        assert.equals(from - math.floor(width / 2), view)
+      end
+    end
+    assert.equals(26, state.selected)
+    assert.is_true(scrolls > 0 and scrolls < 13)
+  end)
+
   it("shows the dot source of graphs it can't draw", function()
     bufnr = graph.open(write "digraph { a -> b }")
     state = graph._state(bufnr)
