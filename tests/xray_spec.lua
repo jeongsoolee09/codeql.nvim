@@ -117,7 +117,7 @@ local ra = {
   "    return r1",
   "",
   "  rec `Other::q/1#22`(int x) :- ",
-  "    {1} r1 = SCAN `Deep::Inner::Big.lines/0#dispred#77#prev_delta` OUTPUT In.1",
+  "    {2} r1 = SCAN `Deep::Inner::Big.lines/0#dispred#77#prev_delta` OUTPUT In.1, In.0",
   "    return r1",
   "",
   "EVALUATE NONRECURSIVE RELATION:",
@@ -438,9 +438,11 @@ describe("xray colors", function()
     local state, src = open_xray({ "DIL" }, "Many", lines, { DIL = dil, RA = {} })
     local function groups(buf)
       local out = {}
-      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_create_namespace "codeql_xray", 0, -1, {
-        details = true,
-      })) do
+      for _, m in
+        ipairs(vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_create_namespace "codeql_xray", 0, -1, {
+          details = true,
+        }))
+      do
         if m[4].hl_group then
           out[#out + 1] = m[4].hl_group
         end
@@ -619,7 +621,12 @@ describe("xray columns", function()
           predicateName = "#select",
           millis = 0,
           resultSize = 7,
-          ra = { pipeline = { "    {2} r1 = SCAN cached_Deep::Inner::Big.lines/0#dispred#77 OUTPUT In.0, In.1", "    return r1" } },
+          ra = {
+            pipeline = {
+              "    {2} r1 = SCAN cached_Deep::Inner::Big.lines/0#dispred#77 OUTPUT In.0, In.1",
+              "    return r1",
+            },
+          },
           -- -1 for no count
           pipelineRuns = { { raReference = "pipeline", counts = { 7 } }, { raReference = "pipeline", counts = { -1 } } },
         },
@@ -689,7 +696,13 @@ describe("xray columns", function()
     assert.is_truthy(vim.wo[win].winbar:find("⏱ 1.2 s of 1.7 s", 1, true))
     -- the DIL at the closing brace of the block
     local dil_row = #dil_view.lines - 1
-    local dil_marks = vim.api.nvim_buf_get_extmarks(dil_view.buf, cost, { dil_row, 0 }, { dil_row, -1 }, { details = true })
+    local dil_marks = vim.api.nvim_buf_get_extmarks(
+      dil_view.buf,
+      cost,
+      { dil_row, 0 },
+      { dil_row, -1 },
+      { details = true }
+    )
     assert.are.equal("⏱ <1 ms · 7 rows", dil_marks[1][4].virt_text[1][1])
     local big = vim.fn.match(dil_view.lines, "^}", vim.fn.match(dil_view.lines, "big/2"))
     dil_marks = vim.api.nvim_buf_get_extmarks(dil_view.buf, cost, { big, 0 }, { big, -1 }, { details = true })
@@ -705,6 +718,103 @@ describe("xray columns", function()
     performance.summary_events = summary_events
     dil_marks = vim.api.nvim_buf_get_extmarks(dil_view.buf, cost, { big, 0 }, { big, -1 }, { details = true })
     assert.are.equal("⏱ cached · 3 rows", dil_marks[1][4].virt_text[1][1])
+  end)
+
+  it("flags the steps blowing up, beside the cost of the run before, and goes to them", function()
+    local performance = require "codeql.performance"
+    local history = require("codeql.history").entries()
+    local function log()
+      local path = vim.fn.tempname()
+      vim.fn.writefile({}, path)
+      return path
+    end
+    local previous = { query = state.path, log_path = log() }
+    local run = { query = state.path, log_path = log() }
+    local scan = "    {2} r1 = SCAN `cached_Other::q/1#22` OUTPUT In.0, In.1"
+    local delta = "    {2} r1 = SCAN `Big.lines#prev_delta` OUTPUT In.1, In.0"
+    local function big(millis, counts, q_counts)
+      return {
+        -- a plan of another shape
+        {
+          predicateName = "Other::q/1#22",
+          raHash = "hq",
+          evaluationStrategy = "IN_LAYER",
+          resultSize = 10,
+          dependencies = { q = "hq" },
+          ra = {
+            pipeline = { "    {1} r1 = CONSTANT(int)[2]", "    return r1" },
+            -- of the shape of the base case too
+            rec = { delta, "    return r1" },
+          },
+          pipelineRuns = { { raReference = "pipeline", counts = q_counts }, { raReference = "rec", counts = { 7 } } },
+        },
+        {
+          predicateName = "Deep::Inner::Big.lines/0#dispred#77",
+          millis = millis,
+          resultSize = 20,
+          dependencies = { q = "hq" },
+          ra = { base = { scan, "    return r1" } },
+          pipelineRuns = { { raReference = "base", counts = counts } },
+        },
+      }
+    end
+    local summary_events = performance.summary_events
+    performance.summary_events = function(entry, callback)
+      -- a regression: 5000 tuples for 20 rows, when there were 20
+      callback(entry.log_path == run.log_path and big(1200, { 5000 }, { 600 }) or big(40, { 20 }, { 10 }))
+    end
+    local ok, err = pcall(function()
+      table.insert(history, previous)
+      table.insert(history, run)
+      vim.api.nvim_exec_autocmds("User", { pattern = "CodeqlQueryRun", data = run })
+      local cost = vim.api.nvim_create_namespace "codeql_xray_cost"
+      local row = vim.fn.match(ra_view.lines, "SCAN `Deep::Inner::big")
+      local marks = vim.api.nvim_buf_get_extmarks(ra_view.buf, cost, { row, 0 }, { row, -1 }, { details = true })
+      assert.are.same({ "5.0k", "CodeqlXrayBlowup" }, marks[1][4].virt_text[1])
+      -- at the end of the layer
+      local last = vim.fn.match(ra_view.lines, "prev_delta") + 1
+      marks = vim.api.nvim_buf_get_extmarks(ra_view.buf, cost, { last, 0 }, { last, -1 }, { details = true })
+      local text, below = {}, {}
+      for _, m in ipairs(marks) do
+        vim.list_extend(text, m[4].virt_text or {})
+        vim.list_extend(below, m[4].virt_lines or {})
+      end
+      assert.are.same({
+        { "⏱ 1.2 s · 30 rows", "CodeqlXrayCost" },
+        { " · ×250 blowup", "CodeqlXrayBlowup" },
+        { "  was 40 ms · 30 rows", "CodeqlXrayWas" },
+      }, text)
+      -- 600 tuples for 10 rows, of the plan evaluated
+      assert.are.same({ "600 ", "CodeqlXrayBlowup" }, below[2][1])
+      local win = vim.fn.bufwinid(ra_view.buf)
+      assert.is_truthy(vim.wo[win].winbar:find("⏱ 1.2 s of 1.2 s, was 40 ms of 40 ms", 1, true))
+      vim.api.nvim_set_current_win(win)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      vim.api.nvim_feedkeys("]x", "x", false)
+      assert.are.equal(row + 1, vim.api.nvim_win_get_cursor(0)[1])
+      vim.api.nvim_feedkeys("]x", "x", false)
+      assert.are.equal(last + 1, vim.api.nvim_win_get_cursor(0)[1])
+      vim.api.nvim_feedkeys("[x", "x", false)
+      assert.are.equal(row + 1, vim.api.nvim_win_get_cursor(0)[1])
+      -- the step of the hotspots, from another window
+      vim.api.nvim_set_current_win(vim.fn.bufwinid(src))
+      assert.is_true(xray.reveal(state.path, "Deep::Inner::Big.lines/0#dispred#77", scan))
+      assert.are.same({ win, row + 1 }, { vim.api.nvim_get_current_win(), vim.api.nvim_win_get_cursor(0)[1] })
+      -- the step it was matched with, of a shape another step has too
+      assert.is_true(xray.reveal(state.path, "Other::q/1#22", delta))
+      assert.are.equal(vim.fn.match(ra_view.lines, "prev_delta") + 1, vim.api.nvim_win_get_cursor(0)[1])
+      -- a relation of the libraries, peeked at
+      assert.is_true(xray.reveal(state.path, "Lib::helper/1#11"))
+      assert.are.equal("  `Lib::helper/1#11`(int x) :- ", vim.fn.getline(vim.fn.line "." + 1))
+      assert.is_false(xray.reveal("/elsewhere/Other.ql", "Lib::helper/1#11"))
+    end)
+    performance.summary_events = summary_events
+    for i = #history, 1, -1 do
+      if history[i] == run or history[i] == previous then
+        table.remove(history, i)
+      end
+    end
+    assert(ok, err)
   end)
 
   it("peeks at the same relation of the libraries in the other dump", function()
