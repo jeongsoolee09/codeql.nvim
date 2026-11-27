@@ -1,0 +1,7 @@
+name: codeql-nvim/javascript-queries
+version: 0.0.0
+library: false
+# resolved with the codeql/javascript-all pack found by `codeql resolve qlpacks`,
+# see `run_templated_query`
+dependencies:
+  codeql/javascript-all: "*"

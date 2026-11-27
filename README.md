@@ -10,6 +10,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 - Query history, comparing the results of two runs
 - Performance summaries of query runs, from their evaluator logs
 - Result browser, paginated and sortable, with results as diagnostics
+- Graph viewer for `@kind graph` results and control flow graphs, drawn as text like `undo-tree-visualize`
 - Alert and location navigation from source buffers
 - Database history per project
 - Query formatting
@@ -22,6 +23,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 
 - [neovim](https://github.com/neovim/neovim)
 - [ugrep](https://github.com/Genivia/ugrep)
+- [graphviz](https://graphviz.org) (optional): to render graphs as images
 
 ## Install
 
@@ -141,6 +143,10 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - database_history.register_last: Register the last database of the project when running a query without one (default: true)
 - panel.highlight_visited: How to highlight a visited location: `"range"`, `"pulse"` or `false` (default: `"range"`)
 - panel.pulse_duration: How long a `"pulse"` lasts in milliseconds (default: 600)
+- graph.format: How graph results are shown at first: `"text"`, `"dot"` or an image format of graphviz (default: `"text"`)
+- graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
+- graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
+- graph.follow_pulse: Flash the source shown for the selected node, for `panel.pulse_duration` (default: `true`)
 
 eg:
 
@@ -209,6 +215,8 @@ require("codeql").setup {
 - `QL server stop`: Stops the query server associated with the query buffer. A new one will be started upon query evaluation.
 - `QL server clear-cache`: Forgets the cached metadata, definitions and pages of results.
 - `QL ast print`: On a `ql:/` buffer, prints the AST of the current file.
+- `QL view ast-graph`: On a `ql:/` buffer, shows the AST of the current file in the graph viewer, with the innermost node at the cursor selected.
+- `QL view cfg`: On a `ql:/` buffer, shows the control flow graph of the function or toplevel at the cursor in the graph viewer. JavaScript and TypeScript use a printCfg query that comes with codeql.nvim, run with the packs of a query pack you have open, or of the working directory.
 - `QL sarif load <path to SARIF file>`: Loads the issues of a SARIF file. To browse the results, use `QL db set` before.
 - `QL sarif permalink`: Copies a permalink to the current line of a SARIF file.
 - `QL sarif browse`: Open the file in GitHub.
@@ -252,6 +260,35 @@ After running a query or quick evaluating a predicate, results will be rendered 
 - `]a` / `[a`: next / previous alert
 - `]l` / `[l`: next / previous location of the alert
 - `gl`: pick a location of the current page to go to
+
+## Graph Viewer
+
+Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text in a `codeql-graph://` buffer:
+
+```
+  x-.  if (x)  a.js:1
+  | |
+  o o  then  a.js:2 │ else  a.js:3
+  | |
+  o-'  join  a.js:4
+```
+
+Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x` and described below the diagram, with its predecessors and successors.
+
+As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off. The source also flashes with `CodeqlPulse`; set `graph.follow_pulse = false` to turn just that off.
+
+`QL view ast-graph` shows the AST of the current file as a graph: each top-level node is a part of its own and its children run side by side. Since ASTs are dense, the rows only list node types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node.
+
+- `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
+- `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from
+- `l` / `<C-f>` / `<Right>`, `h` / `<C-b>` / `<Left>`: select the node beside it on the same row
+- `J` / `<M-n>`, `K` / `<M-p>`: jump to the next or previous root, a node no edge leads down the diagram to, like the entry of a graph or of a separate part; `K` from inside a part selects its root
+- `<CR>`: visit the location of the node at the cursor, or select the node of a predecessor or successor in the description
+- `g<CR>`: pick a node to visit by its label
+- `<LeftMouse>`: select the node of the label or lane clicked, or visit it when it is selected
+- `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
+- `gr`: redraw
+- `q`: close
 
 ## Language Server Protocol
 

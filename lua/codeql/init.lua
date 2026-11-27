@@ -288,7 +288,15 @@ local templated_queries = {
   java = { qlpack = "codeql/java-all" },
   cs = { qlpack = "codeql/csharp-all" },
   javascript = { qlpack = "codeql/javascript-all" },
+  js = { qlpack = "codeql/javascript-all" },
+  jsx = { qlpack = "codeql/javascript-all" },
+  mjs = { qlpack = "codeql/javascript-all" },
+  cjs = { qlpack = "codeql/javascript-all" },
+  ts = { qlpack = "codeql/javascript-all" },
+  tsx = { qlpack = "codeql/javascript-all" },
   python = { qlpack = "codeql/python-all" },
+  py = { qlpack = "codeql/python-all" },
+  rb = { qlpack = "codeql/ruby-all", path = "ide-contextual-queries/" },
   ql = { qlpack = "codeql/ql", path = "ide-contextual-queries/" },
   ruby = { qlpack = "codeql/ruby-all", path = "ide-contextual-queries/" },
   go = { qlpack = "codeql/go-all" },
@@ -311,7 +319,9 @@ function M.run_print_cfg()
   M.run_templated_query("printCfg", fname)
 end
 
-function M.run_print_ast()
+-- prints the AST of the current ql:/ buffer, or shows it AS_GRAPH, with the
+-- innermost node at the cursor selected
+function M.run_print_ast(as_graph)
   local bufnr = vim.api.nvim_get_current_buf()
   local bufname = vim.fn.bufname(bufnr)
 
@@ -321,8 +331,44 @@ function M.run_print_ast()
     return
   end
 
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  require("codeql.ast")._entries[bufnr].as_graph = as_graph and { cursor[1], cursor[2] + 1 } or nil
+
   local fname = vim.split(bufname, "://")[2]
   M.run_templated_query("printAst", fname)
+end
+
+-- the templated queries that come with codeql.nvim, for library packs that
+-- lack them, like printCfg for JavaScript, in a query pack per language
+local bundled_queries = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h") .. "/queries"
+
+-- returns the packs to run a bundled query depending on the library pack
+-- QLPACK with, as a list of directories for --additional-packs: those of the
+-- library path of a query pack depending on it, of a loaded query or of the
+-- working directory, since the versions it pins are known to work with the
+-- CLI, unlike the latest ones in the package cache
+local function bundled_query_packs(qlpack)
+  local dirs = {}
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.api.nvim_buf_get_name(bufnr)
+    if vim.bo[bufnr].buflisted and name:match "%.qll?$" and not name:match "^%a[%w+.-]*:/" then
+      table.insert(dirs, vim.fs.dirname(name))
+    end
+  end
+  table.insert(dirs, vim.fn.getcwd())
+  local seen = {}
+  for _, dir in ipairs(dirs) do
+    local pack = vim.fs.root(dir, { "qlpack.yml", "codeql-pack.yml" })
+    if pack and not seen[pack] and not vim.startswith(pack, bundled_queries) then
+      seen[pack] = true
+      local paths = util.resolve_pack_library_path(pack)
+      for _, path in ipairs(paths and paths.libraryPath or {}) do
+        if path:find("/" .. qlpack .. "/", 1, true) or vim.endswith(path, "/" .. qlpack) then
+          return paths.libraryPath
+        end
+      end
+    end
+  end
 end
 
 function M.run_templated_query(query_name, fname)
@@ -344,28 +390,62 @@ function M.run_templated_query(query_name, fname)
   end
   local position = vim.api.nvim_win_get_cursor(0)
   local queryPath = string.format("%s/%s%s.ql", path, path_modifier, query_name)
-  if util.is_file(queryPath) then
-    local libPaths = util.resolve_library_path(queryPath)
-    if not libPaths then
-      vim.notify("Cannot resolve QL library paths for: " .. query_name, 2)
+  local additional_packs
+  -- library packs of the package cache have no lock file to resolve their
+  -- dependencies with, so the query is run from the version a query pack
+  -- depends on instead, with its packs
+  if not util.is_file(path .. "/codeql-pack.lock.yml") then
+    local packs = bundled_query_packs(qlpack)
+    for _, dir in ipairs(packs or {}) do
+      local candidate = string.format("%s/%s%s.ql", dir, path_modifier, query_name)
+      if (dir:find("/" .. qlpack .. "/", 1, true) or vim.endswith(dir, "/" .. qlpack)) and util.is_file(candidate) then
+        queryPath, additional_packs = candidate, packs
+        break
+      end
+    end
+  end
+  if not util.is_file(queryPath) then
+    local language = qlpack:match "^codeql/(.-)%-all$" or ""
+    queryPath = string.format("%s/%s/%s.ql", bundled_queries, language, query_name)
+    if not util.is_file(queryPath) then
+      util.err_message(
+        string.format("%s does not support %s files: %s has no %s query", query_name, ft, qlpack, query_name)
+      )
       return
     end
-    local opts = {
-      quick_eval = false,
-      bufnr = bufnr,
-      query = queryPath,
-      dbPath = dbPath,
-      metadata = util.query_info(queryPath),
-      libraryPath = libPaths.libraryPath,
-      dbschemePath = libPaths.dbscheme,
-      templateValues = {
-        selectedSourceFile = "/" .. fname,
-        selectedSourceLine = tostring(position[1]),
-        selectedSourceColumn = tostring(position[2] + 1),
-      },
-    }
-    require("codeql.queryserver").run_query(opts)
+    local packs = bundled_query_packs(qlpack)
+    if not packs and qlpacks and qlpacks[qlpack] then
+      packs = { qlpacks[qlpack][1], util.get_additional_packs() or nil }
+    end
+    if not packs then
+      util.err_message(
+        string.format("Cannot find %s for the %s query: open a query of a pack depending on it", qlpack, query_name)
+      )
+      return
+    end
+    additional_packs = packs
   end
+  local libPaths = additional_packs and {} or util.resolve_library_path(queryPath)
+  if not libPaths then
+    vim.notify("Cannot resolve QL library paths for: " .. query_name, 2)
+    return
+  end
+  local opts = {
+    additional_packs = additional_packs,
+    quick_eval = false,
+    bufnr = bufnr,
+    query = queryPath,
+    dbPath = dbPath,
+    metadata = util.query_info(queryPath),
+    libraryPath = libPaths.libraryPath,
+    dbschemePath = libPaths.dbscheme,
+    templateValues = {
+      selectedSourceFile = "/" .. fname,
+      selectedSourceLine = tostring(position[1]),
+      selectedSourceColumn = tostring(position[2] + 1),
+    },
+  }
+  require("codeql.queryserver").run_query(opts)
 end
 
 function M.get_permalink()
@@ -699,6 +779,12 @@ local commands = {
       description = "Print the AST for the current query",
       handler = function()
         M.run_print_ast()
+      end,
+    },
+    ["ast-graph"] = {
+      description = "Show the AST of the current file as a graph",
+      handler = function()
+        M.run_print_ast(true)
       end,
     },
     cfg = {

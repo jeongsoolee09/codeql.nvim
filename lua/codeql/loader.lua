@@ -150,7 +150,7 @@ function M.process_results(opts, info)
       vim.schedule_wrap(function(_)
         local path = resultsPath .. "/" .. id .. ".dot"
         if util.is_file(path) then
-          M.load_dot_results(path)
+          M.load_dot_results(path, bqrsPath, info)
         else
           util.err_message("Error: Cant find DOT results at " .. path)
         end
@@ -209,15 +209,27 @@ function M.load_sarif_results(path)
   vim.api.nvim_command "redraw"
 end
 
-function M.load_dot_results(path)
-  local format = "pdf"
-  local output = vim.fn.tempname()
-  local cmd1 = "dot -T" .. format .. " -o '" .. output .. "." .. format .. "' '" .. path .. "'"
-  local cmd2 = "open '" .. output .. "." .. format .. "'"
-  vim.fn.system(cmd1)
-  vim.fn.system(cmd2)
-  print(".dot file: " .. path)
-  print("Output: " .. output .. "." .. format)
+-- shows the graph of the dot file at PATH, with the locations of its nodes
+-- read from the `nodes` result set of the graph results at BQRS_PATH
+function M.load_dot_results(path, bqrs_path, info)
+  local graph = require "codeql.graph"
+  local has_nodes = false
+  for _, resultset in ipairs(info and info["result-sets"] or {}) do
+    has_nodes = has_nodes or resultset.name == "nodes"
+  end
+  if not bqrs_path or not has_nodes then
+    graph.open(path)
+    return
+  end
+  local cmd = { "bqrs", "decode", "--format=json", "--result-set=nodes", "--entities=id,url,string", bqrs_path }
+  vim.list_extend(cmd, config.ram_opts)
+  cli.runAsync(
+    cmd,
+    vim.schedule_wrap(function(json)
+      local decoded = json and util.json_decode(json)
+      graph.open(path, decoded and graph.bqrs_nodes(decoded))
+    end)
+  )
 end
 
 return M

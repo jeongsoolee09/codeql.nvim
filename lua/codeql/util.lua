@@ -414,6 +414,21 @@ function M.resolve_library_path(queryPath)
   return decoded
 end
 
+-- returns the library path of the query pack at DIR, or nil when it can't be
+-- resolved
+function M.resolve_pack_library_path(dir)
+  local key = "dir:" .. dir
+  if cache.library_paths[key] then
+    return cache.library_paths[key]
+  end
+  local json = cli.runSync { "resolve", "library-path", "--format=json", "--dir=" .. dir }
+  local decoded = json and M.json_decode(json)
+  if decoded then
+    cache.library_paths[key] = decoded
+  end
+  return decoded
+end
+
 function M.get_version()
   return cli.runSync { "--version" }
 end
@@ -653,14 +668,14 @@ local pulse_timer
 
 function M.highlight_range(bufnr, opts)
   local style = config.values.panel and config.values.panel.highlight_visited
-  if style == nil then
+  if style == nil or opts.hl_group then
     style = "range"
   end
   vim.api.nvim_buf_clear_namespace(bufnr, opts.range_ns, 0, -1)
   if not style or not opts.startLine or opts.startLine < 1 then
     return
   end
-  local hlgroup = style == "pulse" and "CodeqlPulse" or "CodeqlRange"
+  local hlgroup = opts.hl_group or (style == "pulse" and "CodeqlPulse" or "CodeqlRange")
   if style == "pulse" then
     local uv = vim.uv or vim.loop
     if pulse_timer then
