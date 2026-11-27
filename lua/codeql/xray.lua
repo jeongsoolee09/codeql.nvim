@@ -7,6 +7,7 @@ local M = {}
 local ns = vim.api.nvim_create_namespace "codeql_xray"
 local active_ns = vim.api.nvim_create_namespace "codeql_xray_active"
 local peer_ns = vim.api.nvim_create_namespace "codeql_xray_peer"
+local diff_ns = vim.api.nvim_create_namespace "codeql_xray_diff"
 
 -- the background colors of the definitions, pastel on light backgrounds
 local palette = {
@@ -28,6 +29,8 @@ local function set_highlights(force)
   vim.api.nvim_set_hl(0, "CodeqlXrayActive", { default = true, bg = visual.bg, ctermbg = visual.ctermbg, bold = true })
   vim.api.nvim_set_hl(0, "CodeqlXrayNone", { default = true, link = "Comment" })
   vim.api.nvim_set_hl(0, "CodeqlXrayPeer", { default = true, link = "Special" })
+  vim.api.nvim_set_hl(0, "CodeqlXrayNew", { default = true, link = "Added" })
+  vim.api.nvim_set_hl(0, "CodeqlXrayChanged", { default = true, link = "Changed" })
 end
 set_highlights()
 local highlights_group = vim.api.nvim_create_augroup("codeql_xray_highlights", {})
@@ -605,6 +608,23 @@ local function set_winbar(state, view)
   elseif state.result then
     table.insert(parts, string.format("%d of %d blocks", #state.mapped[view.kind], #state.blocks[view.kind]))
     table.insert(parts, string.format("%.1fs", state.elapsed or 0))
+    local counts = { changed = 0, new = 0 }
+    for _, m in ipairs(state.mapped[view.kind]) do
+      if m.block.diff then
+        counts[m.block.diff] = counts[m.block.diff] + 1
+      end
+    end
+    local gone = state.gone and state.gone[view.kind] or 0
+    counts.gone = gone
+    local diffs = {}
+    for _, diff in ipairs { "changed", "new", "gone" } do
+      if counts[diff] > 0 then
+        table.insert(diffs, counts[diff] .. " " .. diff)
+      end
+    end
+    if #diffs > 0 then
+      table.insert(parts, table.concat(diffs, ", "))
+    end
   end
   table.insert(parts, "<Tab> " .. other_kind(view.kind))
   local escaped = vim.tbl_map(function(part)
@@ -850,6 +870,9 @@ local function draw(state, view)
       add(m.block, m.def)
       group.last = #lines - 1
       group.count = group.count + 1
+      if m.block.diff then
+        group[m.block.diff] = (group[m.block.diff] or 0) + 1
+      end
     end
     for _, block in ipairs(state.peeks[view.kind]) do
       add(block)
@@ -878,6 +901,18 @@ local function draw(state, view)
   vim.api.nvim_buf_set_lines(view.buf, 0, -1, false, lines)
   vim.bo[view.buf].modifiable = false
   vim.bo[view.buf].modified = false
+  vim.api.nvim_buf_clear_namespace(view.buf, diff_ns, 0, -1)
+  for _, span in ipairs(spans) do
+    local diff = span.block and span.block.diff
+    if diff then
+      local group = diff == "new" and "CodeqlXrayNew" or "CodeqlXrayChanged"
+      vim.api.nvim_buf_set_extmark(view.buf, diff_ns, span.first, 0, {
+        sign_text = diff == "new" and "+" or "~",
+        sign_hl_group = group,
+        virt_text = { { diff, group } },
+      })
+    end
+  end
   -- the many relations of a module the query instantiates fold into one line
   view.folds = vim.tbl_filter(function(group)
     return group.def.kind == "instance"
@@ -887,7 +922,7 @@ local function draw(state, view)
       vim.wo[0][0].foldmethod = "manual"
       vim.wo[0][0].foldtext = "v:lua.require'codeql.xray'.foldtext()"
       vim.wo[0][0].foldenable = true
-      vim.wo[0][0].signcolumn = "yes:1"
+      vim.wo[0][0].signcolumn = "yes:2"
       vim.cmd "normal! zE"
       for _, fold in ipairs(view.folds) do
         vim.cmd(string.format("%d,%dfold", fold.first + 1, fold.last + 1))
@@ -907,11 +942,20 @@ function M.foldtext()
     local view = view_of(state, buf)
     for _, fold in ipairs(view and view.folds or {}) do
       if fold.first == first then
-        local text =
-          string.format("▸ %s  ·  %d blocks  ·  %s  ·  zo opens", fold.def.name, fold.count, fold.def.expr)
         local n = colors(state)[fold.def]
         local group = state.active == fold.def and "CodeqlXrayActive" or n and "CodeqlXray" .. n or "Folded"
-        return { { text, group } }
+        local chunks = { { string.format("▸ %s  ·  %d blocks", fold.def.name, fold.count), group } }
+        for _, diff in ipairs { "changed", "new" } do
+          if fold[diff] then
+            table.insert(chunks, { "  ·  ", group })
+            table.insert(
+              chunks,
+              { fold[diff] .. " " .. diff, diff == "new" and "CodeqlXrayNew" or "CodeqlXrayChanged" }
+            )
+          end
+        end
+        table.insert(chunks, { string.format("  ·  %s  ·  zo opens", fold.def.expr), group })
+        return chunks
       end
     end
   end
@@ -965,6 +1009,63 @@ local function remap(state)
 end
 
 -- shows the decoded RESULT of `codeql query compile` with the dumps of the query
+-- the relation NAME without the prefixes, hashes and suffixes the DIL and the
+-- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
+local function bare(name)
+  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
+  local depth = 0
+  for i = 1, #name do
+    local c = name:sub(i, i)
+    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
+    if c == "#" and depth == 0 then
+      return name:sub(1, i - 1)
+    end
+  end
+  return name
+end
+
+-- the code of BLOCK of LINES without the hashes, which change with any edit
+local function body(lines, block)
+  local text = table.concat(lines, "\n", block.first, block.last)
+  return (text:gsub("#%x+%f[^%w_]", ""))
+end
+
+local function identity(block)
+  local names = vim.tbl_map(bare, block.names)
+  table.sort(names)
+  return table.concat(names, " ")
+end
+
+-- marks the BLOCKS of LINES new or changed since the OLD_BLOCKS of OLD_LINES,
+-- telling the relation, by its name without hashes, and returns how many
+-- of the old ones are gone
+function M.diff(old_lines, old_blocks, lines, blocks)
+  local old, seen = {}, {}
+  for _, block in ipairs(old_blocks) do
+    local id = identity(block)
+    old[id] = old[id] or {}
+    old[id][body(old_lines, block)] = true
+  end
+  for _, block in ipairs(blocks) do
+    local id = identity(block)
+    seen[id] = true
+    block.diff = not old[id] and "new" or not old[id][body(lines, block)] and "changed" or nil
+  end
+  local gone = 0
+  for _, block in ipairs(old_blocks) do
+    if not seen[identity(block)] then
+      gone = gone + 1
+    end
+  end
+  return gone
+end
+
+local function mapped_blocks(state, kind)
+  return vim.tbl_map(function(m)
+    return m.block
+  end, state.mapped[kind])
+end
+
 function M.show(state, result)
   state.result, state.error = nil, nil
   state.blocks = {}
@@ -1001,6 +1102,21 @@ function M.show(state, result)
     end
   end
   remap(state)
+  -- what changed since the last time the query compiled
+  if state.result then
+    local last = state.last
+    state.gone = {}
+    for _, kind in ipairs { "DIL", "RA" } do
+      local blocks = mapped_blocks(state, kind)
+      if last then
+        state.gone[kind] = M.diff(last.result[kind], last.blocks[kind], state.result[kind], blocks)
+      end
+    end
+    state.last = {
+      result = state.result,
+      blocks = { DIL = mapped_blocks(state, "DIL"), RA = mapped_blocks(state, "RA") },
+    }
+  end
   render(state)
 end
 
@@ -1054,22 +1170,6 @@ local function name_at_cursor()
   end
   local name = line:match("^[^%s(),`]+", s)
   return name and not name:match "^#*$" and name or nil
-end
-
--- the block of the dump of KIND defining the relation NAME
--- the relation NAME without the prefixes, hashes and suffixes the DIL and the
--- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
-local function bare(name)
-  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
-  local depth = 0
-  for i = 1, #name do
-    local c = name:sub(i, i)
-    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
-    if c == "#" and depth == 0 then
-      return name:sub(1, i - 1)
-    end
-  end
-  return name
 end
 
 -- the block of the dump of KIND defining the relation NAME, or else one of
@@ -1137,6 +1237,25 @@ local function goto_source(state, view)
 end
 
 -- goes to the next or previous block, a closed fold counting as one
+-- goes to the next block new or changed since the last compile, opening its fold
+local function jump_changed(view, direction)
+  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local target
+  for _, span in ipairs(view.spans) do
+    if span.block and span.block.diff then
+      if direction > 0 and span.first > row and not target then
+        target = span.first
+      elseif direction < 0 and span.first < row then
+        target = span.first
+      end
+    end
+  end
+  if target then
+    vim.api.nvim_win_set_cursor(0, { target + 1, 0 })
+    vim.cmd "normal! zv"
+  end
+end
+
 local function jump_block(view, direction)
   local function shown(row)
     local fold = vim.fn.foldclosed(row + 1)
@@ -1277,6 +1396,12 @@ local function set_keymaps(state, view)
   map("]]", function(_, v)
     jump_block(v, 1)
   end, "next block")
+  map("]c", function(_, v)
+    jump_changed(v, 1)
+  end, "next block changed since the last compile")
+  map("[c", function(_, v)
+    jump_changed(v, -1)
+  end, "previous block changed since the last compile")
   map("[[", function(_, v)
     jump_block(v, -1)
   end, "previous block")
