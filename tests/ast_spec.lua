@@ -120,8 +120,12 @@ describe("the AST viewer", function()
     end
     vim.api.nvim_buf_set_name(source, "ql://db/src/index.js")
     codeql.run_print_ast()
-    codeql.run_templated_query, vim.notify = run, notify
     assert.same({ "printAst", "db/src/index.js" }, ran)
     assert.equals("Cooking up AST for index.js, please hold.", notified)
+    -- and so does a CFG
+    codeql.run_print_cfg()
+    codeql.run_templated_query, vim.notify = run, notify
+    assert.same({ "printCfg", "db/src/index.js" }, ran)
+    assert.equals("Cooking up CFG for index.js, please hold.", notified)
   end)
 end)

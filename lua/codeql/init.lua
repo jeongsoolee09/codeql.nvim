@@ -316,6 +316,7 @@ function M.run_print_cfg()
   end
 
   local fname = vim.split(bufname, "://")[2]
+  util.message(string.format("Cooking up CFG for %s, please hold.", vim.fs.basename(fname)))
   M.run_templated_query("printCfg", fname)
 end
 

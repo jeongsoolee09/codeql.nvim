@@ -105,9 +105,10 @@ describe("query results", function()
     assert.same({ "Processing 15 results for /queries/Foo.ql" }, messages)
   end)
 
-  it("let an AST show up by itself", function()
+  it("let an AST or a CFG show up by itself", function()
     results "printAst.ql"
     assert.same({}, rendered)
+    results "printCfg.ql"
     assert.same({}, messages)
   end)
 end)
