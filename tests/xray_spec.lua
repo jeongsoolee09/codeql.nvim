@@ -382,6 +382,14 @@ describe("xray buffers", function()
     assert.is_true(vim.tbl_contains(marks(src, "codeql_xray"), "6-7 CodeqlXray1"))
   end)
 
+  it("drops the code of a definition renamed until it compiles again", function()
+    assert.is_true(vim.tbl_contains(lines(), "`Deep::Inner::big/2#0154355b`("))
+    local line = vim.api.nvim_buf_get_lines(src, 5, 6, false)[1]
+    vim.api.nvim_buf_set_lines(src, 5, 6, false, { (line:gsub("big%(", "bigger(")) })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = src })
+    assert.is_false(vim.tbl_contains(lines(), "`Deep::Inner::big/2#0154355b`("))
+  end)
+
   it("shows why the query doesn't compile", function()
     xray.show(state, {
       success = false,

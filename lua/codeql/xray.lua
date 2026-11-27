@@ -927,13 +927,32 @@ local function remap(state)
   state.defs = M.outline(lines)
   state.users = M.users(lines, state.defs)
   state.coded = { DIL = {}, RA = {} }
-  state.mapped = {}
+  -- an edit seldom changes what the blocks map to, the keys of the definitions
+  local signature = table.concat(
+    vim.tbl_map(function(def)
+      return def.kind .. " " .. table.concat(def.keys, " ") .. " " .. (def.shape or "")
+    end, state.defs),
+    "\n"
+  )
+  local cache = state.map_cache
+  local same = cache and cache.blocks == state.blocks and cache.signature == signature
+  local index = {}
+  for i, def in ipairs(same and cache.defs or {}) do
+    index[def] = i
+  end
   for _, kind in ipairs { "DIL", "RA" } do
-    state.mapped[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
+    if same then
+      state.mapped[kind] = vim.tbl_map(function(m)
+        return { block = m.block, def = state.defs[index[m.def]] }
+      end, state.mapped[kind])
+    else
+      state.mapped[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
+    end
     for _, m in ipairs(state.mapped[kind]) do
       state.coded[kind][m.def] = true
     end
   end
+  state.map_cache = { blocks = state.blocks, signature = signature, defs = state.defs }
   -- the active definition is the one at the same place
   if state.active then
     state.active = M.def_at(state.defs, state.active.srow)
