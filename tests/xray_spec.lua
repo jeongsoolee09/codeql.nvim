@@ -221,6 +221,18 @@ describe("xray dumps", function()
     assert.are.same({}, names "unused")
   end)
 
+  it("tells the blocks new or changed since the last compile, and how many are gone", function()
+    local old =
+      { "`M::p/0#aa11`()", "{ x = 1 }", "", "`M::q/0#bb22`()", "{ `M::p/0#aa11`() }", "", "`M::r/0#cc`()", "{ }" }
+    local new =
+      { "`M::p/0#dd33`()", "{ x = 2 }", "", "`M::q/0#ee44`()", "{ `M::p/0#dd33`() }", "", "`M::s/0#ff`()", "{ }" }
+    local old_blocks, blocks = xray.blocks(old, "DIL"), xray.blocks(new, "DIL")
+    assert.are.equal(1, xray.diff(old, old_blocks, new, blocks))
+    assert.are.same({ "changed", "new" }, { blocks[1].diff, blocks[3].diff })
+    -- only the hashes differ
+    assert.is_nil(blocks[2].diff)
+  end)
+
   it("maps the blocks of the query module to its definitions", function()
     local defs = xray.outline(source)
     local mapped = xray.map(xray.blocks(ra, "RA"), "Deep", defs)
@@ -516,6 +528,30 @@ describe("xray columns", function()
     assert.are_not.equal(first, ra_block())
   end)
 
+  it("marks the blocks changed since the last compile, and goes to them", function()
+    local changed = vim.deepcopy(ra)
+    changed[19] = "    {2} r1 = SCAN `Deep::Inner::Big.lines/0#dispred#78` OUTPUT In.1 'b', In.0 'n'"
+    xray.show(state, { success = true, DIL = dil, RA = changed })
+    local diff = vim.api.nvim_create_namespace "codeql_xray_diff"
+    assert.are.same({}, vim.api.nvim_buf_get_extmarks(dil_view.buf, diff, 0, -1, {}))
+    local found = vim.api.nvim_buf_get_extmarks(ra_view.buf, diff, 0, -1, {})
+    assert.are.equal(1, #found)
+    assert.are.equal(
+      "  #select(int b, int n) :- ",
+      vim.api.nvim_buf_get_lines(ra_view.buf, found[1][2] + 1, found[1][2] + 2, false)[1]
+    )
+    local win = vim.fn.bufwinid(ra_view.buf)
+    assert.is_truthy(vim.wo[win].winbar:find("1 changed", 1, true))
+    vim.api.nvim_set_current_win(win)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_feedkeys("]c", "x", false)
+    assert.are.equal(found[1][2] + 1, vim.api.nvim_win_get_cursor(0)[1])
+    -- compiling the same again changes nothing
+    xray.show(state, { success = true, DIL = dil, RA = changed })
+    assert.are.same({}, vim.api.nvim_buf_get_extmarks(ra_view.buf, diff, 0, -1, {}))
+    assert.is_falsy(vim.wo[win].winbar:find("changed", 1, true))
+  end)
+
   it("peeks at the same relation of the libraries in the other dump", function()
     vim.cmd "2wincmd w"
     local row = vim.fn.search "`Lib::helper"
@@ -632,6 +668,19 @@ describe("xray instances", function()
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
     assert.are_not.same({}, vim.api.nvim_buf_get_extmarks(dil_view.buf, peer, 0, -1, {}))
     assert.are.same({}, vim.api.nvim_buf_get_extmarks(ra_view.buf, peer, 0, -1, {}))
+  end)
+
+  it("opens the fold of a block changed since the last compile, and counts it", function()
+    local changed = vim.deepcopy(inst_ra)
+    changed[7] = "    return r2"
+    xray.show(state, { success = true, DIL = inst_dil, RA = changed })
+    vim.cmd "3wincmd w"
+    assert.are.equal(1, ra_view.folds[1].changed)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    assert.are_not.equal(-1, vim.fn.foldclosed(1))
+    vim.api.nvim_feedkeys("]c", "x", false)
+    assert.are.equal("  `num#" .. G .. "::p/0#9`(int x) :- ", vim.fn.getline(vim.fn.line "." + 1))
+    assert.are.equal(-1, vim.fn.foldclosed ".")
   end)
 
   it("goes over a closed fold as one block", function()
