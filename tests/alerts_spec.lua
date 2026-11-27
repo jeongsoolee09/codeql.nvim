@@ -41,10 +41,21 @@ describe("visiting an alert", function()
     panel.render { issues = { issue(1, "Short."), issue(2, string.rep("long ", 100)) }, mode = "tree" }
     alerts.next_alert()
     alerts.next_alert()
-    assert.same("Alert 1/2, location 1/1: Short.", echoed[1])
+    assert.same("Alert 1/2: Short.", echoed[1])
     local space = vim.v.echospace
-    assert.equals(space, vim.fn.strdisplaywidth(echoed[2]))
-    assert.equals("Alert 2/2, location 1/1: long long", echoed[2]:sub(1, 34))
+    assert.equals(space, vim.api.nvim_strwidth(echoed[2]))
+    assert.equals("Alert 2/2: long long", echoed[2]:sub(1, 20))
     assert.equals("…", vim.fn.strcharpart(echoed[2], vim.fn.strchars(echoed[2]) - 1))
+  end)
+
+  it("counts its locations when it has more than one", function()
+    local alert = issue(1, "Flows.")
+    local step = vim.deepcopy(alert.node)
+    step.line, step.url.startLine, step.url.endLine = 5, 5, 5
+    table.insert(alert.paths[1], 1, step)
+    panel.render { issues = { alert }, mode = "tree" }
+    alerts.next_alert()
+    alerts.next_location()
+    assert.same({ "Alert 1/1, location 1/2: Flows.", "Alert 1/1, location 2/2: Flows." }, echoed)
   end)
 end)

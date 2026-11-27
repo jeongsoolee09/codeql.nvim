@@ -91,7 +91,8 @@ local function visit(bufnr, alerts, index, location)
   if node then
     panel.jump_to_node(node, { target_winid = panel.get_main_window() })
   end
-  echo(string.format("Alert %d/%d, location %d/%d: %s", index, #alerts, node and location or 0, #locations, text))
+  local where = #locations > 1 and string.format(", location %d/%d", node and location or 0, #locations) or ""
+  echo(string.format("Alert %d/%d%s: %s", index, #alerts, where, text))
 end
 
 local function current_index(bufnr, alerts)
