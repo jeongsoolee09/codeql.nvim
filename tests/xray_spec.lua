@@ -1,0 +1,295 @@
+local xray = require "codeql.xray"
+
+local source = {
+  "/** A query. */", -- 0
+  "import javascript", -- 1
+  "", -- 2
+  "module Inner {", -- 3
+  "  pragma[noinline]", -- 4
+  '  predicate big(File f, int n) { n = f.getNumberOfLines() and f.getBaseName() = "{" }', -- 5
+  "", -- 6
+  "  class Big extends File {", -- 7
+  "    int n;", -- 8
+  "    Big() { big(this, n) }", -- 9
+  "    // a member { with a brace", -- 10
+  "    int lines() {", -- 11
+  "      result = n", -- 12
+  "    }", -- 13
+  "  }", -- 14
+  "}", -- 15
+  "", -- 16
+  "newtype TKind = TA() or TB(int i) { i = [1 .. 2] }", -- 17
+  "", -- 18
+  "query predicate files(Inner::Big b, int n) { n = b.lines() }", -- 19
+  "", -- 20
+  "int unused(int x, Map<int, int>::T y) { x = 1 and result = 2 }", -- 21
+  "", -- 22
+  "from Inner::Big b", -- 23
+  "where b.lines() > 100", -- 24
+  "select b, b.lines()", -- 25
+  "", -- 26
+  "predicate after() { any() }", -- 27
+}
+
+local function summary(defs)
+  local out = {}
+  for _, def in ipairs(defs) do
+    table.insert(out, string.format("%s %s %d-%d", def.kind, table.concat(def.keys, ","), def.srow, def.erow))
+  end
+  return out
+end
+
+describe("xray outline", function()
+  it("finds the definitions of a query and the keys of their relations", function()
+    assert.are.same({
+      "predicate Inner::big/2 4-5",
+      "class Inner::Big 7-14",
+      "charpred Inner::Big 9-9",
+      "predicate Inner::Big.lines/0 11-13",
+      "newtype TKind,TA,TB 17-17",
+      "predicate files/2,query:files 19-19",
+      "predicate unused/2 21-21",
+      "select #select 23-25",
+      "predicate after/0 27-27",
+    }, summary(xray.outline(source)))
+  end)
+
+  it("picks the innermost definition at a row", function()
+    local defs = xray.outline(source)
+    assert.are.equal("charpred", xray.def_at(defs, 9).kind)
+    assert.are.equal("class", xray.def_at(defs, 8).kind)
+    assert.are.equal("Inner::Big.lines/0", xray.def_at(defs, 12).keys[1])
+    assert.is_nil(xray.def_at(defs, 16))
+  end)
+end)
+
+describe("xray keys", function()
+  it("names the definitions of the query module", function()
+    assert.are.equal("Inner::big/2", xray.key("`Deep::Inner::big/2#0154355b`", "Deep"))
+    assert.are.equal("C.p/1", xray.key("`#Deep::C.p/1#dispred#1234Merge`", "Deep"))
+    assert.are.equal("p/0", xray.key("project#Deep#ab12cd::p/0#ff", "Deep"))
+    assert.are.equal("M::C", xray.key("Deep::M<int, Other::X<Y>>::C#99", "Deep"))
+    assert.are.equal("#select", xray.key("#select#query", "Deep"))
+    assert.are.equal("query:edges", xray.key("edges#query", "Deep"))
+  end)
+
+  it("leaves the library alone", function()
+    assert.is_nil(xray.key("`Files::Container.getRelativePath/0#dispred#6933ed0f`", "Deep"))
+    assert.is_nil(xray.key("`DeepLib::p/0#12`", "Deep"))
+    assert.is_nil(xray.key("`NotDeep::p/0#12`", "Deep"))
+  end)
+end)
+
+local dil = {
+  "overlayLocal",
+  "`Lib::helper/1#11`(int x)",
+  "{",
+  "  x = 1",
+  "}",
+  "",
+  "`Deep::Inner::big/2#0154355b`(",
+  "  /* Files::File */ interned unique entity f,",
+  "  int n",
+  ")",
+  "{",
+  "  `Lib::helper/1#11`(n)",
+  "}",
+  "",
+  "#select(int b, int n)",
+  "{",
+  "  `Deep::Inner::big/2#0154355b`(b, n)",
+  "}",
+}
+
+local ra = {
+  "LOAD RELATION: files(unique entity id, cached string name)",
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  `Lib::helper/1#11`(int x) :- ",
+  "    {1} r1 = CONSTANT(int)[1]",
+  "    return r1",
+  "",
+  "EVALUATE RECURSIVE LAYER:",
+  "  rec `Deep::Inner::Big.lines/0#dispred#77`(int this, int result) :- ",
+  "    [[[ BASE CASE ]]]",
+  "    {2} r1 = SCAN `Deep::Inner::big/2#0154355b` OUTPUT In.0, In.1",
+  "    return r1",
+  "",
+  "  rec `Other::q/1#22`(int x) :- ",
+  "    {1} r1 = SCAN `Deep::Inner::Big.lines/0#dispred#77#prev_delta` OUTPUT In.1",
+  "    return r1",
+  "",
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  #select(int b, int n) :- ",
+  "    {2} r1 = SCAN `Deep::Inner::Big.lines/0#dispred#77` OUTPUT In.0 'b', In.1 'n'",
+  "    return r1",
+}
+
+describe("xray dumps", function()
+  it("splits DIL into the blank-line separated definitions", function()
+    local blocks = xray.blocks(dil, "DIL")
+    assert.are.same(
+      { 1, 7, 15 },
+      vim.tbl_map(function(b)
+        return b.first
+      end, blocks)
+    )
+    assert.are.same(
+      { { "Lib::helper/1#11" }, { "Deep::Inner::big/2#0154355b" }, { "#select" } },
+      vim.tbl_map(function(b)
+        return b.names
+      end, blocks)
+    )
+  end)
+
+  it("splits RA into the steps of the plan with all relations of a layer", function()
+    local blocks = xray.blocks(ra, "RA")
+    assert.are.same(
+      { { 1, 1 }, { 2, 5 }, { 7, 15 }, { 17, 20 } },
+      vim.tbl_map(function(b)
+        return { b.first, b.last }
+      end, blocks)
+    )
+    assert.are.same({ "Deep::Inner::Big.lines/0#dispred#77", "Other::q/1#22" }, blocks[3].names)
+    assert.are.same({}, blocks[1].names)
+  end)
+
+  it("maps the blocks of the query module to its definitions", function()
+    local defs = xray.outline(source)
+    local mapped = xray.map(xray.blocks(ra, "RA"), "Deep", defs)
+    assert.are.same(
+      { "Inner::Big.lines/0", "#select" },
+      vim.tbl_map(function(m)
+        return m.def.keys[1]
+      end, mapped)
+    )
+    -- a characteristic predicate is named by its class
+    local charpred = xray.map({ { first = 1, last = 1, names = { "Deep::Inner::Big#33" } } }, "Deep", defs)
+    assert.are.equal("charpred", charpred[1].def.kind)
+  end)
+end)
+
+describe("xray buffers", function()
+  local state, src
+
+  before_each(function()
+    vim.cmd "silent! only | enew"
+    src = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_name(src, vim.fn.tempname() .. "/Deep.ql")
+    vim.api.nvim_buf_set_lines(src, 0, -1, false, source)
+    state = xray.attach(src)
+    vim.cmd "rightbelow vsplit"
+    vim.api.nvim_win_set_buf(0, state.buf)
+    vim.cmd "wincmd h"
+    xray.show(state, {
+      success = true,
+      DIL = dil,
+      RA = ra,
+      messages = { { severity = "WARNING", message = "unused predicate 'unused'" } },
+    })
+  end)
+
+  after_each(function()
+    xray.close(src)
+    vim.cmd("bwipeout! " .. src)
+  end)
+
+  local function marks(bufnr, name)
+    local out = {}
+    for _, m in
+      ipairs(vim.api.nvim_buf_get_extmarks(bufnr, vim.api.nvim_create_namespace(name), 0, -1, { details = true }))
+    do
+      local d = m[4]
+      table.insert(
+        out,
+        d.hl_group and string.format("%d-%d %s", m[2], d.end_row - 1, d.hl_group)
+          or string.format("%d %s", m[2], d.virt_text[1][1])
+      )
+    end
+    return out
+  end
+
+  local function lines()
+    return vim.api.nvim_buf_get_lines(state.buf, 0, -1, false)
+  end
+
+  it("shows only the code of the query, colored like its definitions", function()
+    assert.are.same({
+      "`Deep::Inner::big/2#0154355b`(",
+      "  /* Files::File */ interned unique entity f,",
+      "  int n",
+      ")",
+      "{",
+      "  `Lib::helper/1#11`(n)",
+      "}",
+      "",
+      "#select(int b, int n)",
+      "{",
+      "  `Deep::Inner::big/2#0154355b`(b, n)",
+      "}",
+    }, lines())
+    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(state.buf, "codeql_xray"))
+    local src_marks = marks(src, "codeql_xray")
+    -- big has DIL, lines has only RA, and both keep their colors in either
+    assert.is_true(vim.tbl_contains(src_marks, "4-5 CodeqlXray1"))
+    assert.is_true(vim.tbl_contains(src_marks, "11-13 CodeqlXray2"))
+    assert.is_true(vim.tbl_contains(src_marks, "23-25 CodeqlXray3"))
+    assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined"))
+    assert.is_true(vim.tbl_contains(src_marks, "21 no DIL: unused"))
+    -- a class has code when an inner definition has
+    assert.is_true(vim.tbl_contains(src_marks, "7 no DIL: inlined"))
+    vim.cmd "wincmd l"
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    src_marks = marks(src, "codeql_xray")
+    assert.is_false(vim.tbl_contains(src_marks, "7 no RA: inlined"))
+    assert.is_true(vim.tbl_contains(src_marks, "9 no RA: inlined"))
+  end)
+
+  it("highlights the code of the definition at the cursor, and the other way around", function()
+    vim.api.nvim_win_set_cursor(0, { 25, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.same({ "8-11 CodeqlXrayActive" }, marks(state.buf, "codeql_xray_active"))
+    assert.are.same({ "23-25 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
+
+    vim.cmd "wincmd l"
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = state.buf })
+    assert.are.same({ "4-5 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
+    vim.api.nvim_feedkeys(vim.keycode "<CR>", "x", false)
+    assert.are.equal(src, vim.api.nvim_get_current_buf())
+    assert.are.same({ 5, 0 }, vim.api.nvim_win_get_cursor(0))
+  end)
+
+  it("toggles RA and peeks at the relations of the library", function()
+    vim.cmd "wincmd l"
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    assert.are.equal("EVALUATE RECURSIVE LAYER:", lines()[1])
+    assert.are.equal("RA", state.kind)
+    -- the previous iteration of a recursive relation is the relation
+    vim.api.nvim_win_set_cursor(0, { 8, 30 })
+    vim.api.nvim_feedkeys("gd", "x", false)
+    assert.are.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+    vim.api.nvim_feedkeys(vim.keycode "<Tab>", "x", false)
+    vim.api.nvim_win_set_cursor(0, { 6, 6 })
+    vim.api.nvim_feedkeys("gd", "x", false)
+    local row = vim.api.nvim_win_get_cursor(0)[1]
+    assert.are.same({ "overlayLocal", "`Lib::helper/1#11`(int x)" }, vim.list_slice(lines(), row, row + 1))
+    -- peeked blocks have no definition in the query
+    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(state.buf, "codeql_xray"))
+  end)
+
+  it("follows the definitions as the query is edited", function()
+    vim.api.nvim_buf_set_lines(src, 0, 0, false, { "", "" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = src })
+    assert.is_true(vim.tbl_contains(marks(src, "codeql_xray"), "6-7 CodeqlXray1"))
+  end)
+
+  it("shows why the query doesn't compile", function()
+    xray.show(state, {
+      success = false,
+      messages = {
+        { severity = "ERROR", message = "could not resolve type Bigg", position = { line = 24, column = 6 } },
+      },
+    })
+    assert.are.same({ "-- Deep.ql doesn't compile", "error:24:6: could not resolve type Bigg" }, lines())
+  end)
+end)
