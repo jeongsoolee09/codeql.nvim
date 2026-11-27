@@ -1578,7 +1578,13 @@ local function set_keymaps(bufnr)
     M.act "refresh"
   end, "graph: redraw")
   map("q", function()
-    if #vim.api.nvim_tabpage_list_wins(0) > 1 then
+    -- like Emacs' `quit-window', the window shows what it did before the
+    -- graph, or else goes away
+    local previous = vim.w.codeql_graph_quit
+    vim.w.codeql_graph_quit = nil
+    if previous and vim.api.nvim_buf_is_valid(previous) then
+      vim.api.nvim_win_set_buf(0, previous)
+    elseif #vim.api.nvim_tabpage_list_wins(0) > 1 then
       vim.cmd.close()
     else
       vim.cmd.bdelete()
@@ -1681,6 +1687,10 @@ function M.open(dot_path, nodes, opts)
     win = other_window(bufnr, vim.api.nvim_get_current_win())
     if win then
       vim.api.nvim_set_current_win(win)
+      -- what `q` shows again, unless the window already shows a graph
+      if vim.bo.filetype ~= "codeql_graph" then
+        vim.w.codeql_graph_quit = vim.api.nvim_get_current_buf()
+      end
     else
       vim.cmd "botright vsplit"
     end
