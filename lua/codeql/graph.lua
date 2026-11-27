@@ -1512,7 +1512,7 @@ layouts.down = {
   beside = beside_on_row,
   marker = true,
   keys = {},
-  help = "  j/k successor/predecessor   l/h beside   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   f format   q quit",
+  help = "  j/k successor/predecessor   l/h beside   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   s search   f format   q quit",
 }
 
 layouts.right = {
@@ -1521,7 +1521,7 @@ layouts.right = {
   beside = beside_sibling,
   marker = false,
   keys = transposed,
-  help = "  l/h child/parent   j/k sibling   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   f format   q quit",
+  help = "  l/h child/parent   j/k sibling   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   s search   f format   q quit",
 }
 
 -- folds or unfolds the nodes below the selected node of a text diagram, as
@@ -1648,6 +1648,120 @@ function actions.cycle_format(state)
   render(state)
 end
 
+-- returns the first of the node ids ORDER from FROM whose LABELS contain
+-- TEXT, FROM itself when DIRECTION is 0, else going forward when it is 1 or
+-- backward when it is -1, wrapping around.  Like 'smartcase', case is
+-- ignored unless TEXT has upper case letters.
+function M.find(order, labels, text, from, direction)
+  if text == "" or #order == 0 then
+    return nil
+  end
+  local start = 1
+  for i, id in ipairs(order) do
+    if id == from then
+      start = i
+    end
+  end
+  local fold = not text:find "%u"
+  local needle = fold and text:lower() or text
+  local step = direction == -1 and -1 or 1
+  for i = direction == 0 and 0 or 1, #order do
+    local id = order[(start - 1 + i * step) % #order + 1]
+    local label = labels[id] or ""
+    if (fold and label:lower() or label):find(needle, 1, true) then
+      return id
+    end
+  end
+end
+
+-- the next node of the diagram of STATE, as drawn from top to bottom and
+-- left to right, whose label contains TEXT, see `M.find`
+local function find(state, text, direction)
+  local order = {}
+  for i = 1, state.height do
+    for _, span in ipairs(state.spans[i] or {}) do
+      table.insert(order, span.id)
+    end
+  end
+  return M.find(order, state.graph.labels, text, state.selected, direction)
+end
+
+-- input() returns this when cancelled, which no input can be
+local cancelled = "\n"
+
+-- searches the labels of the nodes of the diagram of STATE, selecting the
+-- first match from the selected node down as you type.  <C-g> and <C-t>
+-- select the next and previous match, like 'incsearch', and cancelling goes
+-- back to the node selected before.  An empty input searches for the next
+-- match of the last search.  Like picking a node, the match is reached from
+-- the node selected before, which k goes back to when it's a predecessor.
+function actions.search(state)
+  if state.format ~= "text" or not state.graph then
+    return warn "Nodes are only searched in text diagrams"
+  end
+  local start, trail, bufnr = state.selected, state.trail, state.bufnr
+  local function update(direction)
+    local id = find(state, vim.fn.getcmdline(), direction)
+    if id and id ~= state.selected then
+      select(state, id, trail)
+      vim.cmd.redraw()
+    end
+  end
+  local group = vim.api.nvim_create_augroup("codeql_graph_search", {})
+  vim.api.nvim_create_autocmd("CmdlineChanged", {
+    group = group,
+    pattern = "@",
+    callback = function()
+      update(0)
+    end,
+  })
+  local steps = { ["<C-g>"] = 1, ["<C-t>"] = -1 }
+  for lhs, direction in pairs(steps) do
+    vim.keymap.set("c", lhs, function()
+      update(direction)
+    end, { buffer = bufnr, desc = "graph: search " .. (direction == 1 and "forward" or "backward") })
+  end
+  local ok, text = pcall(vim.fn.input, {
+    prompt = state.search and string.format("Search nodes (default %s): ", state.search) or "Search nodes: ",
+    cancelreturn = cancelled,
+    -- like a failing search in Vim, the input is red when nothing matches
+    highlight = function(input)
+      if input ~= "" and not find(state, input, 0) then
+        return { { 0, #input, "ErrorMsg" } }
+      end
+      return {}
+    end,
+  })
+  vim.api.nvim_del_augroup_by_id(group)
+  for lhs in pairs(steps) do
+    pcall(vim.keymap.del, "c", lhs, { buffer = bufnr })
+  end
+  if graphs[bufnr] ~= state then
+    return
+  end
+  if not ok or text == cancelled then
+    return select(state, start, trail)
+  end
+  if text == "" then
+    if not state.search then
+      return warn "No previous search"
+    end
+    local id = find(state, state.search, 1)
+    if not id then
+      return warn("No node matches " .. state.search)
+    end
+    select(state, id, trail)
+  else
+    state.search = text
+    if not find(state, text, 0) then
+      warn("No node matches " .. text)
+    end
+  end
+  if start and start ~= state.selected then
+    select(state, state.selected, vim.list_extend({ start }, trail))
+  end
+end
+
 -- reads the dot file again and draws the graph
 function actions.refresh(state)
   local text = table.concat(vim.fn.readfile(state.dot_path), "\n")
@@ -1763,6 +1877,11 @@ local function set_keymaps(bufnr)
         actions.fold(state, how)
       end
     end, "graph: fold " .. (how:gsub("_", " ")))
+  end
+  for _, lhs in ipairs { "s", "/" } do
+    map(lhs, function()
+      M.act "search"
+    end, "graph: search nodes")
   end
   map("f", function()
     M.act "cycle_format"
