@@ -474,6 +474,29 @@ function M.def_at(defs, row)
   return best
 end
 
+-- the definitions of DEFS using each of them by name in the QL source LINES,
+-- the innermost definitions around the uses, but the definition itself
+function M.users(lines, defs)
+  local by_name = {}
+  for _, def in ipairs(defs) do
+    by_name[def.name] = by_name[def.name] or {}
+    table.insert(by_name[def.name], def)
+  end
+  local users = {}
+  for _, token in ipairs(tokenize(lines)) do
+    local user = token.id and by_name[token.v] and M.def_at(defs, token.row)
+    for _, def in ipairs(user and by_name[token.v] or {}) do
+      if user.srow < def.srow or user.erow > def.erow then
+        users[def] = users[def] or {}
+        if not vim.tbl_contains(users[def], user) then
+          table.insert(users[def], user)
+        end
+      end
+    end
+  end
+  return users
+end
+
 -- the x-rays, by the buffer of their query, each with its views, the
 -- buffers showing the DIL or RA of the query
 local xrays = {}
@@ -574,6 +597,23 @@ local function activate(state, def, origin)
         first = first or span.first
       end
     end
+    -- the DIL names a class inlined into its users in the types of their variables
+    local mentions = vim.tbl_map(function(key)
+      return "/* " .. state.module .. "::" .. key .. " */"
+    end, def.keys)
+    for row, line in ipairs(vim.api.nvim_buf_get_lines(view.buf, 0, -1, false)) do
+      for _, mention in ipairs(mentions) do
+        local col = line:find(mention, 1, true)
+        if col then
+          vim.api.nvim_buf_set_extmark(view.buf, active_ns, row - 1, col - 1, {
+            end_col = col - 1 + #mention,
+            hl_group = "CodeqlXrayActive",
+            priority = 5000,
+          })
+          first = first or row - 1
+        end
+      end
+    end
     local win = window(view.buf)
     if origin and origin ~= view and win and first then
       reveal(win, first)
@@ -596,6 +636,30 @@ local function uncoded(state, def)
     end
   end
   return kinds
+end
+
+-- the names of the definitions with code in any of KINDS a definition was
+-- inlined into, through the ones without code using it
+local function inlined_into(state, def, kinds)
+  local names, seen = {}, { [def] = true }
+  local function visit(d)
+    for _, user in ipairs(state.users[d] or {}) do
+      if not seen[user] then
+        seen[user] = true
+        local missing = uncoded(state, user)
+        local coded = #vim.tbl_filter(function(kind)
+          return not vim.tbl_contains(missing, kind)
+        end, kinds) > 0
+        if coded then
+          table.insert(names, user.name)
+        else
+          visit(user)
+        end
+      end
+    end
+  end
+  visit(def)
+  return names
 end
 
 -- colors the definitions of the query and their code in the views
@@ -624,6 +688,10 @@ local function paint(state)
     local kinds = uncoded(state, def)
     if #kinds > 0 then
       local why = state.unused[def.name] and "unused" or "inlined"
+      local into = why == "inlined" and inlined_into(state, def, kinds) or {}
+      if #into > 0 then
+        why = why .. " into " .. table.concat(into, ", ")
+      end
       vim.api.nvim_buf_set_extmark(state.src, ns, def.srow, 0, {
         virt_text = { { "no " .. table.concat(kinds, " or ") .. ": " .. why, "CodeqlXrayNone" } },
         strict = false,
@@ -675,7 +743,9 @@ end
 
 -- maps the blocks of both dumps to the current definitions of the query
 local function remap(state)
-  state.defs = M.outline(vim.api.nvim_buf_get_lines(state.src, 0, -1, false))
+  local lines = vim.api.nvim_buf_get_lines(state.src, 0, -1, false)
+  state.defs = M.outline(lines)
+  state.users = M.users(lines, state.defs)
   state.coded = { DIL = {}, RA = {} }
   state.mapped = {}
   for _, kind in ipairs { "DIL", "RA" } do
