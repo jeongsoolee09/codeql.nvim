@@ -63,6 +63,10 @@ function M.setup(opts)
       -- milliseconds a lookup waits for them to be resolved
       timeout = 120000,
     },
+    xray = {
+      -- what the query x-ray shows at first, "DIL" or "RA", <Tab> toggles them
+      kind = "DIL",
+    },
     database_history = {
       -- where the databases used in each project are remembered, false to disable
       file = vim.fn.stdpath "state" .. "/codeql/database-history.json",

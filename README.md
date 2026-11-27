@@ -11,6 +11,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 - Performance summaries of query runs, from their evaluator logs
 - Result browser, paginated and sortable, with results as diagnostics
 - Graph viewer for `@kind graph` results and control flow graphs, drawn as text like `undo-tree-visualize`
+- Query x-ray, the DIL and RA a query compiles to beside it, like Compiler Explorer
 - Alert and location navigation from source buffers
 - Database history per project
 - Query formatting
@@ -150,6 +151,7 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.ast_sync: Select the node at the cursor of the source of an AST graph (default: `true`)
 - xref.resolve_on_visit: Resolve the definitions and references of a `ql:/` file as soon as it is opened, rather than when first looked up (default: `false`)
 - xref.timeout: Milliseconds `gd` and `gr` wait for definitions or references to be resolved (default: `120000`)
+- xray.kind: What the query x-ray shows at first: `"DIL"` or `"RA"` (default: `"DIL"`)
 
 eg:
 
@@ -200,6 +202,7 @@ require("codeql").setup {
 - `QL query run`: Runs the query on the current buffer. Without a database, the last database of the project is registered first.
 - `QL query eval`: Quick evals the predicate or selection under cursor.
 - `QL query count`: Counts the results of the predicate or selection under cursor, without decoding them.
+- `QL query xray`: Shows the DIL and RA the query compiles to beside it, or closes them, see [Query X-Ray](#query-x-ray).
 - `QL query format`: Formats the query with `codeql query format`. With a range, e.g. `:'<,'>QL query format`, formats those lines only.
 - `QL query cancel`: Cancels current query.
 - `QL history list`: Shows a menu to render results of previous queries (on the same nvim session).
@@ -308,6 +311,19 @@ While an AST graph is shown, moving the cursor in its source file selects the in
 - `<Tab>` / `za`, `zc`, `zo`: toggle, fold or unfold the nodes below the selected node, like folds in Vim
 - `<S-Tab>` / `zR`, `zM`: unfold or fold all nodes
 - `gr`: redraw
+- `q`: close
+
+## Query X-Ray
+
+`QL query xray` compiles the query with `codeql query compile --dump-dil --dump-ra` and shows beside it, like [Compiler Explorer](https://godbolt.org), the optimized DIL or RA of the predicates, classes and select clause of the query, without the ones of the libraries. Each definition and its code have the same background color, `CodeqlXray1` to `CodeqlXray6`. Moving the cursor over either highlights both with `CodeqlXrayActive`, scrolling the other into view. A definition the compiler inlined, or dropped for being unused, has no code and is marked so at the end of its line. Writing the query compiles it again.
+
+In the x-ray:
+
+- `<Tab>`: toggle DIL and RA
+- `<CR>`: go to the definition of the block at the cursor
+- `gd`: go to the block of the relation at the cursor, showing a relation of the libraries below the others
+- `]]`, `[[`: go to the next or previous block
+- `r`: compile the query again
 - `q`: close
 
 ## Language Server Protocol

@@ -647,6 +647,12 @@ local commands = {
         M.quick_evaluate_count()
       end,
     },
+    xray = {
+      description = "Show the DIL and RA the query compiles to beside it, or close them",
+      handler = function()
+        require("codeql.xray").toggle()
+      end,
+    },
     format = {
       description = "Format the query, or the lines of the range",
       handler = function()

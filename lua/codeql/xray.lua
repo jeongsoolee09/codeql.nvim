@@ -1,0 +1,1012 @@
+-- an x-ray of a query, like Compiler Explorer: the DIL or RA its definitions
+-- compile to, beside it, the definitions and their code in the same colors
+local util = require "codeql.util"
+
+local M = {}
+
+local ns = vim.api.nvim_create_namespace "codeql_xray"
+local active_ns = vim.api.nvim_create_namespace "codeql_xray_active"
+
+-- the background colors of the definitions, pastel on light backgrounds
+local palette = {
+  dark = { "#1f3548", "#3d2a48", "#21402f", "#463a22", "#48262f", "#2f3f1f" },
+  light = { "#dbe8f6", "#ecdff6", "#dcf3e4", "#f6ecd8", "#f7dde4", "#e8f3d6" },
+}
+
+local function set_highlights(force)
+  local colors = palette[vim.o.background == "light" and "light" or "dark"]
+  local others = palette[vim.o.background == "light" and "dark" or "light"]
+  for i, bg in ipairs(colors) do
+    local name = "CodeqlXray" .. i
+    -- a color of the other background is ours to replace, one set by the user stays
+    local current = vim.api.nvim_get_hl(0, { name = name }).bg
+    local ours = current and string.format("#%06x", current) == others[i]
+    vim.api.nvim_set_hl(0, name, { default = not (force and ours) or nil, bg = bg })
+  end
+  local visual = vim.api.nvim_get_hl(0, { name = "Visual", link = false })
+  vim.api.nvim_set_hl(0, "CodeqlXrayActive", { default = true, bg = visual.bg, ctermbg = visual.ctermbg, bold = true })
+  vim.api.nvim_set_hl(0, "CodeqlXrayNone", { default = true, link = "Comment" })
+end
+set_highlights()
+local highlights_group = vim.api.nvim_create_augroup("codeql_xray_highlights", {})
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = highlights_group,
+  callback = function()
+    set_highlights()
+  end,
+})
+vim.api.nvim_create_autocmd("OptionSet", {
+  group = highlights_group,
+  pattern = "background",
+  callback = function()
+    set_highlights(true)
+  end,
+})
+
+-- the tokens of the QL source LINES, without comments, each with its row
+local function tokenize(lines)
+  local tokens = {}
+  local in_comment = false
+  for r, line in ipairs(lines) do
+    local i, n = 1, #line
+    while i <= n do
+      if in_comment then
+        local e = line:find("*/", i, true)
+        in_comment = not e
+        i = e and e + 2 or n + 1
+      else
+        local c = line:sub(i, i)
+        local two = line:sub(i, i + 1)
+        if c:match "%s" then
+          i = i + 1
+        elseif two == "//" then
+          break
+        elseif two == "/*" then
+          in_comment = true
+          i = i + 2
+        elseif c == '"' then
+          local j = i + 1
+          while j <= n and line:sub(j, j) ~= '"' do
+            j = j + (line:sub(j, j) == "\\" and 2 or 1)
+          end
+          tokens[#tokens + 1] = { v = '""', row = r - 1 }
+          i = j + 1
+        elseif c:match "[%w_@]" then
+          local word = line:match("^[%w_@]+", i)
+          tokens[#tokens + 1] = { v = word, id = not word:match "^%d", row = r - 1 }
+          i = i + #word
+        elseif two == "::" then
+          tokens[#tokens + 1] = { v = "::", row = r - 1 }
+          i = i + 2
+        else
+          tokens[#tokens + 1] = { v = c, row = r - 1 }
+          i = i + 1
+        end
+      end
+    end
+  end
+  return tokens
+end
+
+local function set(list)
+  local s = {}
+  for _, v in ipairs(list) do
+    s[v] = true
+  end
+  return s
+end
+
+-- words that can't be the type of a predicate
+local not_types = set {
+  "and",
+  "or",
+  "not",
+  "exists",
+  "forall",
+  "forex",
+  "if",
+  "then",
+  "else",
+  "implies",
+  "in",
+  "instanceof",
+  "any",
+  "none",
+  "count",
+  "sum",
+  "min",
+  "max",
+  "avg",
+  "strictcount",
+  "strictsum",
+  "rank",
+  "concat",
+  "strictconcat",
+  "unique",
+  "result",
+  "this",
+  "super",
+  "as",
+  "from",
+  "where",
+  "select",
+  "order",
+  "by",
+  "asc",
+  "desc",
+  "import",
+  "module",
+  "class",
+  "newtype",
+  "extends",
+  "private",
+  "cached",
+  "pragma",
+  "bindingset",
+  "language",
+  "deprecated",
+  "abstract",
+  "final",
+  "override",
+  "external",
+  "transient",
+  "library",
+  "query",
+  "additional",
+  "signature",
+  "default",
+  "implements",
+  "overlay",
+  "true",
+  "false",
+}
+local annotations = set {
+  "private",
+  "cached",
+  "deprecated",
+  "abstract",
+  "final",
+  "override",
+  "external",
+  "transient",
+  "library",
+  "query",
+  "additional",
+  "signature",
+  "default",
+  "extensible",
+}
+local bracketed_annotations = set { "pragma", "bindingset", "language", "overlay" }
+-- the words ending the select clause of a query
+local clause_end = set {
+  "class",
+  "module",
+  "predicate",
+  "import",
+  "newtype",
+  "private",
+  "cached",
+  "pragma",
+  "bindingset",
+  "query",
+  "deprecated",
+  "abstract",
+  "final",
+  "additional",
+  "signature",
+  "overlay",
+  "language",
+}
+
+-- the index of the bracket closing the one at index I of TOKENS
+local function closing(tokens, i)
+  local open = tokens[i].v
+  local close = ({ ["("] = ")", ["["] = "]", ["{"] = "}", ["<"] = ">" })[open]
+  local depth = 0
+  for j = i, #tokens do
+    local v = tokens[j].v
+    if v == open then
+      depth = depth + 1
+    elseif v == close then
+      depth = depth - 1
+      if depth == 0 then
+        return j
+      end
+    end
+  end
+  return #tokens
+end
+
+-- the definitions of the QL source LINES, each with the keys its compiled
+-- relations are named by, like "M::C.p/1", and its 0-based rows, innermost last
+function M.outline(lines)
+  local tokens = tokenize(lines)
+  local defs = {}
+  local scopes = { { prefix = "" } }
+  local start, query
+  local i = 1
+  local function add(def)
+    def.srow = start or def.srow
+    defs[#defs + 1] = def
+    start, query = nil, nil
+  end
+  while i <= #tokens do
+    local token = tokens[i]
+    local v = token.v
+    local scope = scopes[#scopes]
+    local nxt = tokens[i + 1]
+    if v == "}" then
+      if #scopes > 1 then
+        table.remove(scopes)
+      end
+      start, query = nil, nil
+      i = i + 1
+    elseif v == ";" then
+      start, query = nil, nil
+      i = i + 1
+    elseif bracketed_annotations[v] and nxt and nxt.v == "[" then
+      start = start or token.row
+      i = closing(tokens, i + 1) + 1
+    elseif annotations[v] then
+      start = start or token.row
+      query = query or v == "query"
+      i = i + 1
+    elseif v == "import" then
+      local j = i + 1
+      while tokens[j] and tokens[j].row == token.row do
+        j = j + 1
+      end
+      start, query = nil, nil
+      i = j
+    elseif (v == "module" or v == "class") and nxt and nxt.id then
+      local j = i + 2
+      while tokens[j] and tokens[j].v ~= "{" and tokens[j].v ~= ";" and tokens[j].v ~= "=" do
+        j = tokens[j].v == "<" and closing(tokens, j) + 1 or j + 1
+      end
+      if tokens[j] and tokens[j].v == "{" then
+        local key = scope.prefix .. nxt.v
+        if v == "class" then
+          add { keys = { key }, kind = "class", name = nxt.v, srow = token.row, erow = tokens[closing(tokens, j)].row }
+        end
+        start, query = nil, nil
+        scopes[#scopes + 1] = { prefix = key .. (v == "class" and "." or "::"), class = v == "class" and nxt.v }
+        i = j + 1
+      else
+        -- an alias, like `module M = N;`
+        while tokens[j] and tokens[j].v ~= ";" do
+          j = j + 1
+        end
+        start, query = nil, nil
+        i = j + 1
+      end
+    elseif v == "newtype" and nxt and nxt.id then
+      local def = { keys = { scope.prefix .. nxt.v }, kind = "newtype", name = nxt.v, srow = token.row }
+      local j = i + 2
+      while tokens[j] and not clause_end[tokens[j].v] and tokens[j].v ~= "}" and tokens[j].v ~= "from" do
+        local t = tokens[j]
+        if
+          t.id
+          and tokens[j + 1]
+          and tokens[j + 1].v == "("
+          and (tokens[j - 1].v == "=" or tokens[j - 1].v == "or")
+        then
+          table.insert(def.keys, scope.prefix .. t.v)
+        end
+        local bracket = t.v == "(" or t.v == "{" or t.v == "["
+        def.erow = tokens[bracket and closing(tokens, j) or j].row
+        j = bracket and closing(tokens, j) + 1 or j + 1
+      end
+      add(def)
+      i = j
+    elseif (v == "from" or v == "where" or v == "select") and #scopes == 1 then
+      local def = { keys = { "#select" }, kind = "select", name = "select", srow = token.row, erow = token.row }
+      local j = i + 1
+      while tokens[j] and not clause_end[tokens[j].v] do
+        local bracket = tokens[j].v == "(" or tokens[j].v == "{" or tokens[j].v == "["
+        local last = bracket and closing(tokens, j) or j
+        def.erow = tokens[last].row
+        j = last + 1
+      end
+      add(def)
+      i = j
+    elseif token.id and nxt and nxt.v == "(" and i > 1 then
+      local prev = tokens[i - 1]
+      local charpred = scope.class == v
+      local typed = (prev.id and not not_types[prev.v]) or prev.v == ">" or prev.v == "predicate"
+      local close = closing(tokens, i + 1)
+      local after = tokens[close + 1]
+      if (charpred or typed) and after and (after.v == "{" or after.v == ";") then
+        local arity, depth = 0, 0
+        for j = i + 2, close - 1 do
+          local t = tokens[j].v
+          if arity == 0 then
+            arity = 1
+          end
+          if t == "(" or t == "<" or t == "[" then
+            depth = depth + 1
+          elseif t == ")" or t == ">" or t == "]" then
+            depth = depth - 1
+          elseif t == "," and depth == 0 then
+            arity = arity + 1
+          end
+        end
+        local erow = after.v == "{" and tokens[closing(tokens, close + 1)].row or after.row
+        local keys
+        if charpred then
+          -- the characteristic predicate of a class is named by the class
+          keys = { scope.prefix:sub(1, -2) }
+        else
+          keys = { scope.prefix .. v .. "/" .. arity }
+          if query then
+            table.insert(keys, "query:" .. v)
+          end
+        end
+        add { keys = keys, kind = charpred and "charpred" or "predicate", name = v, srow = token.row, erow = erow }
+        i = after.v == "{" and closing(tokens, close + 1) + 1 or close + 2
+      else
+        i = i + 1
+      end
+    else
+      i = i + 1
+    end
+  end
+  return defs
+end
+
+-- the key of the compiled relation NAME if it comes from the query module
+-- MODULE, like "C.p/1" for `#M::C.p/1#dispred#1234Merge`, nil otherwise
+function M.key(name, module)
+  name = name:gsub("`", "")
+  local pattern = module .. "#?%x*::"
+  local from = 1
+  while true do
+    local s, e = name:find(pattern, from)
+    if not s then
+      break
+    end
+    if s == 1 or not name:sub(s - 1, s - 1):match "[%w_]" then
+      local rest = name:sub(e + 1)
+      -- instantiations of parameterized modules
+      local stripped
+      repeat
+        stripped = rest
+        rest = rest:gsub("%b<>", "")
+      until rest == stripped
+      return (rest:match "^[^#]+")
+    end
+    from = e + 1
+  end
+  if name:match "^#select" then
+    return "#select"
+  end
+  local base = name:match "^([%w_]+)#query" or name:match "^([%w_]+)$"
+  return base and "query:" .. base or nil
+end
+
+-- the name of the relation defined by the head LINE of a dump
+local function relation_name(line)
+  local tick = line:find("`", 1, true)
+  local paren = line:find("(", 1, true)
+  if tick and (not paren or tick < paren) then
+    return line:match("`([^`]+)`", tick)
+  end
+  return line:match "([^%s(]+)%("
+end
+
+-- the blocks of the DIL or RA dump LINES, as the ranges of their lines and
+-- the names of the relations they define
+function M.blocks(lines, kind)
+  local blocks = {}
+  local current
+  if kind == "RA" then
+    for i, line in ipairs(lines) do
+      if line ~= "" and not line:match "^%s" then
+        current = { first = i, last = i, names = {} }
+        blocks[#blocks + 1] = current
+      elseif current and line ~= "" then
+        current.last = i
+        if line:match "^  %S" and line:match ":%-%s*$" then
+          table.insert(current.names, relation_name(line))
+        end
+      end
+    end
+  else
+    for i, line in ipairs(lines) do
+      if line == "" then
+        current = nil
+      else
+        if not current then
+          current = { first = i, last = i, names = {} }
+          blocks[#blocks + 1] = current
+        end
+        current.last = i
+        if #current.names == 0 and not line:match "^%s" and line:find("(", 1, true) then
+          table.insert(current.names, relation_name(line))
+        end
+      end
+    end
+  end
+  return blocks
+end
+
+-- the definition of DEFS a compiled KEY belongs to, the innermost one
+-- defining a prefix of it when none defines it
+local function lookup(by_key, key)
+  while key and key ~= "" do
+    if by_key[key] then
+      return by_key[key]
+    end
+    key = key:match "^(.*)%.[^.]*$" or key:match "^(.*)::[^:]*$"
+  end
+end
+
+-- the BLOCKS of a dump defining the relations of the query module MODULE,
+-- with the definitions of DEFS they come from
+function M.map(blocks, module, defs)
+  local by_key = {}
+  for _, def in ipairs(defs) do
+    for _, key in ipairs(def.keys) do
+      -- the characteristic predicate of a class is more specific than the class
+      if not by_key[key] or def.kind == "charpred" then
+        by_key[key] = def
+      end
+    end
+  end
+  local mapped = {}
+  for _, block in ipairs(blocks) do
+    for _, name in ipairs(block.names) do
+      local key = M.key(name, module)
+      local def = key and lookup(by_key, key)
+      if def then
+        mapped[#mapped + 1] = { block = block, def = def }
+        break
+      end
+    end
+  end
+  return mapped
+end
+
+-- the innermost definition of DEFS at the 0-based ROW
+function M.def_at(defs, row)
+  local best
+  for _, def in ipairs(defs) do
+    if def.srow <= row and row <= def.erow and (not best or def.erow - def.srow <= best.erow - best.srow) then
+      best = def
+    end
+  end
+  return best
+end
+
+-- the x-rays, by the buffer of their query
+local xrays = {}
+
+local function source_window(state)
+  local win = vim.fn.bufwinid(state.src)
+  return win ~= -1 and win or nil
+end
+
+local function xray_window(state)
+  local win = state.buf and vim.fn.bufwinid(state.buf)
+  return win and win ~= -1 and win or nil
+end
+
+local function set_winbar(state)
+  local win = xray_window(state)
+  if not win then
+    return
+  end
+  local parts = { " " .. state.kind }
+  if state.compiling then
+    table.insert(parts, "compiling…")
+  elseif state.result then
+    table.insert(parts, string.format("%d of %d blocks", #(state.mapped or {}), #state.blocks[state.kind]))
+    table.insert(parts, string.format("%.1fs", state.elapsed or 0))
+  end
+  table.insert(parts, "<Tab> " .. (state.kind == "DIL" and "RA" or "DIL"))
+  vim.wo[win][0].winbar = table.concat(parts, "  ·  "):gsub("%%", "%%%%")
+end
+
+-- the definitions with code in either dump, numbered by their colors
+local function colors(state)
+  local numbers, n = {}, 0
+  for _, def in ipairs(state.defs) do
+    for _, kind in ipairs { "DIL", "RA" } do
+      if state.coded[kind][def] and not numbers[def] then
+        numbers[def] = n % #palette.dark + 1
+        n = n + 1
+      end
+    end
+  end
+  return numbers
+end
+
+local function mark_lines(bufnr, namespace, first, last, group, priority)
+  vim.api.nvim_buf_set_extmark(bufnr, namespace, first, 0, {
+    end_row = last + 1,
+    hl_group = group,
+    hl_eol = true,
+    priority = priority,
+    strict = false,
+  })
+end
+
+-- highlights the code of DEF in the x-ray and DEF in the query, revealing
+-- the one not under the cursor
+local function activate(state, def, from_xray)
+  vim.api.nvim_buf_clear_namespace(state.src, active_ns, 0, -1)
+  if vim.api.nvim_buf_is_valid(state.buf) then
+    vim.api.nvim_buf_clear_namespace(state.buf, active_ns, 0, -1)
+  end
+  state.active = def
+  if not def then
+    return
+  end
+  mark_lines(state.src, active_ns, def.srow, def.erow, "CodeqlXrayActive", 5000)
+  local first
+  for _, span in ipairs(state.spans or {}) do
+    if span.def == def then
+      mark_lines(state.buf, active_ns, span.first, span.last, "CodeqlXrayActive", 5000)
+      first = first or span.first
+    end
+  end
+  local win = from_xray and source_window(state) or (not from_xray and xray_window(state))
+  local row = from_xray and def.srow or first
+  if win and row then
+    local top, bottom = vim.fn.line("w0", win), vim.fn.line("w$", win)
+    if row + 1 < top or row + 1 > bottom then
+      vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
+      vim.api.nvim_win_call(win, function()
+        vim.cmd "normal! zt"
+      end)
+    end
+  end
+end
+
+-- colors the definitions of the query and their code in the x-ray
+local function paint(state)
+  vim.api.nvim_buf_clear_namespace(state.src, ns, 0, -1)
+  vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
+  local numbers = colors(state)
+  for _, def in ipairs(state.defs) do
+    local n = numbers[def]
+    if n then
+      -- inner definitions outshine the ones around them
+      mark_lines(state.src, ns, def.srow, def.erow, "CodeqlXray" .. n, 4096 - math.min(def.erow - def.srow, 4000))
+    end
+  end
+  for _, span in ipairs(state.spans) do
+    if span.def and numbers[span.def] then
+      mark_lines(state.buf, ns, span.first, span.last, "CodeqlXray" .. numbers[span.def], 100)
+    end
+  end
+  if not state.result then
+    return
+  end
+  -- definitions without code, and without inner definitions with code
+  for _, def in ipairs(state.defs) do
+    local coded = state.coded[state.kind][def]
+    for _, other in ipairs(state.defs) do
+      if state.coded[state.kind][other] and other.srow >= def.srow and other.erow <= def.erow then
+        coded = true
+      end
+    end
+    if not coded then
+      local why = state.unused[def.name] and "unused" or "inlined"
+      vim.api.nvim_buf_set_extmark(state.src, ns, def.srow, 0, {
+        virt_text = { { "no " .. state.kind .. ": " .. why, "CodeqlXrayNone" } },
+        strict = false,
+      })
+    end
+  end
+end
+
+-- draws the code of the definitions of the query, then the blocks peeked at
+local function render(state)
+  local lines, spans = {}, {}
+  local dump = state.result and state.result[state.kind] or {}
+  local function add(block, def)
+    if #lines > 0 then
+      lines[#lines + 1] = ""
+    end
+    local first = #lines
+    vim.list_extend(lines, dump, block.first, block.last)
+    spans[#spans + 1] = { first = first, last = #lines - 1, def = def, block = block }
+  end
+  if state.error then
+    lines = state.error
+  else
+    for _, m in ipairs(state.mapped or {}) do
+      add(m.block, m.def)
+    end
+    for _, block in ipairs(state.peeks[state.kind]) do
+      add(block)
+    end
+    if state.result and #lines == 0 then
+      lines = { "-- no " .. state.kind .. " comes from " .. state.module .. ".ql" }
+    end
+  end
+  state.spans = spans
+  vim.bo[state.buf].modifiable = true
+  vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
+  vim.bo[state.buf].modifiable = false
+  vim.bo[state.buf].modified = false
+  paint(state)
+  set_winbar(state)
+  activate(state, state.active)
+end
+
+-- maps the blocks of both dumps to the current definitions of the query
+local function remap(state)
+  state.defs = M.outline(vim.api.nvim_buf_get_lines(state.src, 0, -1, false))
+  state.coded = { DIL = {}, RA = {} }
+  state.mapped = nil
+  local all = {}
+  for _, kind in ipairs { "DIL", "RA" } do
+    all[kind] = state.blocks[kind] and M.map(state.blocks[kind], state.module, state.defs) or {}
+    for _, m in ipairs(all[kind]) do
+      state.coded[kind][m.def] = true
+    end
+  end
+  state.mapped = all[state.kind]
+  state.all_mapped = all
+  -- the active definition is the one at the same place
+  if state.active then
+    state.active = M.def_at(state.defs, state.active.srow)
+  end
+end
+
+-- shows the decoded RESULT of `codeql query compile` with the dumps of the query
+function M.show(state, result)
+  state.result, state.error = nil, nil
+  state.blocks = {}
+  state.unused = {}
+  state.index = {}
+  state.peeks = { DIL = {}, RA = {} }
+  if not result or not result.success then
+    local lines = { "-- " .. state.module .. ".ql doesn't compile" }
+    for _, message in ipairs(result and result.messages or {}) do
+      local p = message.position or {}
+      table.insert(
+        lines,
+        string.format(
+          "%s:%s:%s: %s",
+          (message.severity or ""):lower(),
+          p.line or "?",
+          p.column or "?",
+          message.message or ""
+        )
+      )
+    end
+    state.error = lines
+  else
+    state.result = { DIL = result.DIL or {}, RA = result.RA or {} }
+    -- the compiler warns about what it drops for being unused
+    for _, message in ipairs(result.messages or {}) do
+      local name = (message.message or ""):match "^unused %a+ '([^']+)'"
+      if name then
+        state.unused[name] = true
+      end
+    end
+    for _, kind in ipairs { "DIL", "RA" } do
+      state.blocks[kind] = M.blocks(state.result[kind], kind)
+    end
+  end
+  remap(state)
+  render(state)
+end
+
+local function compile(state)
+  if state.job then
+    state.job:kill(15)
+  end
+  local cmd = { "codeql", "query", "compile", "--dump-dil", "--dump-ra", "--format=json", "--threads=0" }
+  local packs = util.get_additional_packs()
+  if packs then
+    table.insert(cmd, "--additional-packs=" .. packs)
+  end
+  table.insert(cmd, "--")
+  table.insert(cmd, state.path)
+  state.compiling = vim.uv.hrtime()
+  set_winbar(state)
+  local job
+  job = vim.system(cmd, { text = true }, function(res)
+    vim.schedule(function()
+      if state.job ~= job or not xrays[state.src] then
+        return
+      end
+      state.job = nil
+      state.elapsed = (vim.uv.hrtime() - state.compiling) / 1e9
+      state.compiling = nil
+      local ok, decoded = pcall(vim.json.decode, res.stdout or "", { luanil = { object = true, array = true } })
+      local result = ok and type(decoded) == "table" and decoded[1] or nil
+      if not result then
+        result = { success = false, messages = { { severity = "ERROR", message = vim.trim(res.stderr or "") } } }
+      end
+      M.show(state, result)
+    end)
+  end)
+  state.job = job
+end
+
+-- the name of the relation under the cursor of the x-ray
+local function name_at_cursor()
+  local line = vim.api.nvim_get_current_line()
+  local col = vim.api.nvim_win_get_cursor(0)[2] + 1
+  for s, name, e in line:gmatch "()`([^`]+)`()" do
+    if s <= col and col < e then
+      return name
+    end
+  end
+  local s = col
+  while s > 1 and line:sub(s - 1, s - 1):match "[^%s(),`]" do
+    s = s - 1
+  end
+  local name = line:match("^[^%s(),`]+", s)
+  return name and name:gsub("^#+$", "") ~= "" and name or nil
+end
+
+-- the block of the current dump defining the relation NAME
+local function find_block(state, name)
+  local kind = state.kind
+  if not state.index[kind] then
+    local index = {}
+    for _, block in ipairs(state.blocks[kind]) do
+      for _, n in ipairs(block.names) do
+        index[n] = index[n] or block
+      end
+    end
+    state.index[kind] = index
+  end
+  local index = state.index[kind]
+  return index[name] or index[(name:gsub("#prev_delta$", ""):gsub("#prev$", ""))]
+end
+
+local function span_at(state, row)
+  for _, span in ipairs(state.spans) do
+    if span.first <= row and row <= span.last then
+      return span
+    end
+  end
+end
+
+-- jumps to the block defining the relation under the cursor, showing the
+-- block below the others when it doesn't come from the query
+local function peek(state)
+  local name = name_at_cursor()
+  local block = name and state.result and find_block(state, name)
+  if not block then
+    util.message("No " .. state.kind .. " defines " .. (name or "anything here"))
+    return
+  end
+  local function jump()
+    for _, span in ipairs(state.spans) do
+      if span.block == block then
+        vim.cmd "normal! m'"
+        vim.api.nvim_win_set_cursor(0, { span.first + 1, 0 })
+        return true
+      end
+    end
+  end
+  if not jump() then
+    table.insert(state.peeks[state.kind], block)
+    render(state)
+    jump()
+  end
+end
+
+local function goto_source(state)
+  local span = span_at(state, vim.api.nvim_win_get_cursor(0)[1] - 1)
+  local win = source_window(state)
+  if span and span.def and win then
+    vim.api.nvim_set_current_win(win)
+    vim.cmd "normal! m'"
+    vim.api.nvim_win_set_cursor(win, { span.def.srow + 1, 0 })
+  end
+end
+
+local function jump_block(state, direction)
+  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local target
+  for _, span in ipairs(state.spans) do
+    if direction > 0 and span.first > row and not target then
+      target = span.first
+    elseif direction < 0 and span.first < row then
+      target = span.first
+    end
+  end
+  if target then
+    vim.api.nvim_win_set_cursor(0, { target + 1, 0 })
+  end
+end
+
+local function toggle_kind(state)
+  state.kind = state.kind == "DIL" and "RA" or "DIL"
+  state.mapped = state.all_mapped and state.all_mapped[state.kind]
+  render(state)
+end
+
+local function set_keymaps(state)
+  local function map(lhs, fn, desc)
+    vim.keymap.set("n", lhs, function()
+      fn(state)
+    end, { buffer = state.buf, nowait = true, desc = desc })
+  end
+  map("<Tab>", toggle_kind, "toggle DIL and RA")
+  map("gd", peek, "go to the block defining the relation under the cursor")
+  map("<CR>", goto_source, "go to the definition of the block")
+  map("]]", function(s)
+    jump_block(s, 1)
+  end, "next block")
+  map("[[", function(s)
+    jump_block(s, -1)
+  end, "previous block")
+  map("r", compile, "recompile the query")
+  map("q", function(s)
+    M.close(s.src)
+  end, "close the x-ray")
+end
+
+local function set_syntax(bufnr)
+  vim.api.nvim_buf_call(bufnr, function()
+    vim.cmd [[
+      syntax clear
+      syntax keyword CodeqlXrayKeyword EVALUATE NONRECURSIVE RECURSIVE RELATION LAYER JOIN WITH ON FIRST OUTPUT SCAN AND NOT REWRITE TEST KEEPING SENTINEL return rec SYNTHETIC UNION EMPTY PROJECT STREAM DEDUP AGGREGATE INVOKE HIGHER-ORDER RELATION
+      syntax keyword CodeqlXrayKeyword exists and or not forall forex if then else none any result this
+      syntax match CodeqlXrayName /`[^`]\+`/
+      syntax match CodeqlXrayComment "/\*.\{-}\*/"
+      syntax match CodeqlXrayComment "\[\[\[.*\]\]\]"
+      syntax match CodeqlXrayNumber /{\d\+}/
+      syntax region CodeqlXrayString start=/"/ skip=/\\"/ end=/"/ oneline
+      highlight default link CodeqlXrayKeyword Keyword
+      highlight default link CodeqlXrayName Identifier
+      highlight default link CodeqlXrayComment Comment
+      highlight default link CodeqlXrayNumber Number
+      highlight default link CodeqlXrayString String
+    ]]
+  end)
+end
+
+local function teardown(src)
+  local state = xrays[src]
+  if not state then
+    return
+  end
+  xrays[src] = nil
+  if state.job then
+    state.job:kill(15)
+  end
+  pcall(vim.api.nvim_del_augroup_by_id, state.group)
+  if vim.api.nvim_buf_is_valid(src) then
+    vim.api.nvim_buf_clear_namespace(src, ns, 0, -1)
+    vim.api.nvim_buf_clear_namespace(src, active_ns, 0, -1)
+  end
+end
+
+function M.close(src)
+  local state = xrays[src or vim.api.nvim_get_current_buf()]
+  if not state then
+    return
+  end
+  local buf = state.buf
+  teardown(state.src)
+  if vim.api.nvim_buf_is_valid(buf) then
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+end
+
+-- the state of a new x-ray of the query in buffer SRC, without compiling it
+function M.attach(src)
+  local path = vim.api.nvim_buf_get_name(src)
+  local state = {
+    src = src,
+    path = path,
+    module = vim.fn.fnamemodify(path, ":t:r"),
+    kind = (require("codeql.config").values.xray or {}).kind == "RA" and "RA" or "DIL",
+    defs = {},
+    spans = {},
+    peeks = { DIL = {}, RA = {} },
+    blocks = {},
+    coded = { DIL = {}, RA = {} },
+    unused = {},
+  }
+  state.buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(state.buf, "codeql-xray://" .. vim.fn.fnamemodify(path, ":t"))
+  vim.bo[state.buf].bufhidden = "wipe"
+  vim.bo[state.buf].modifiable = false
+  vim.bo[state.buf].filetype = "codeql_xray"
+  set_syntax(state.buf)
+  set_keymaps(state)
+  xrays[src] = state
+
+  state.group = vim.api.nvim_create_augroup("codeql_xray_" .. src, {})
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = state.group,
+    buffer = src,
+    callback = function()
+      local def = M.def_at(state.defs, vim.api.nvim_win_get_cursor(0)[1] - 1)
+      if def ~= state.active then
+        activate(state, def, false)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = state.group,
+    buffer = state.buf,
+    callback = function()
+      local span = span_at(state, vim.api.nvim_win_get_cursor(0)[1] - 1)
+      local def = span and span.def
+      if def and def ~= state.active then
+        activate(state, def, true)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
+    group = state.group,
+    buffer = src,
+    callback = function()
+      remap(state)
+      render(state)
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = state.group,
+    buffer = src,
+    callback = function()
+      compile(state)
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = state.group,
+    buffer = src,
+    callback = function()
+      M.close(src)
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = state.group,
+    buffer = state.buf,
+    callback = function()
+      teardown(src)
+    end,
+  })
+  return state
+end
+
+function M.get(src)
+  return xrays[src or vim.api.nvim_get_current_buf()]
+end
+
+-- shows the x-ray of the query in the current buffer beside it, or closes it
+function M.toggle()
+  local src = vim.api.nvim_get_current_buf()
+  for s, state in pairs(xrays) do
+    if state.buf == src then
+      src = s
+    end
+  end
+  if xrays[src] then
+    M.close(src)
+    return
+  end
+  local path = vim.api.nvim_buf_get_name(src)
+  if not path:match "%.ql$" then
+    util.err_message "The x-ray shows what a query compiles to, open a .ql file"
+    return
+  end
+  if vim.bo[src].modified then
+    vim.cmd "silent write"
+  end
+  local state = M.attach(src)
+  local win = vim.api.nvim_get_current_win()
+  vim.cmd "rightbelow vsplit"
+  vim.api.nvim_win_set_buf(0, state.buf)
+  vim.wo[0][0].wrap = false
+  vim.wo[0][0].list = false
+  vim.wo[0][0].spell = false
+  vim.api.nvim_set_current_win(win)
+  remap(state)
+  render(state)
+  compile(state)
+end
+
+return M
