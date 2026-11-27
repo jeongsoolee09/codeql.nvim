@@ -331,17 +331,17 @@ function M.outline(lines)
           end
         end
         local erow = after.v == "{" and tokens[closing(tokens, close + 1)].row or after.row
-        local keys
         if charpred then
-          -- the characteristic predicate of a class is named by the class
-          keys = { scope.prefix:sub(1, -2) }
+          -- a class compiles to one relation with its characteristic
+          -- predicate and its supertypes, so that belongs to the class
+          start, query = nil, nil
         else
-          keys = { scope.prefix .. v .. "/" .. arity }
+          local keys = { scope.prefix .. v .. "/" .. arity }
           if query then
             table.insert(keys, "query:" .. v)
           end
+          add { keys = keys, kind = "predicate", name = v, srow = token.row, erow = erow }
         end
-        add { keys = keys, kind = charpred and "charpred" or "predicate", name = v, srow = token.row, erow = erow }
         i = after.v == "{" and closing(tokens, close + 1) + 1 or close + 2
       else
         i = i + 1
@@ -446,10 +446,7 @@ function M.map(blocks, module, defs)
   local by_key = {}
   for _, def in ipairs(defs) do
     for _, key in ipairs(def.keys) do
-      -- the characteristic predicate of a class is more specific than the class
-      if not by_key[key] or def.kind == "charpred" then
-        by_key[key] = def
-      end
+      by_key[key] = by_key[key] or def
     end
   end
   local mapped = {}
