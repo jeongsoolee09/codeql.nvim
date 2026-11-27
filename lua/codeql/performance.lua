@@ -213,7 +213,13 @@ local function show(name, lines, rows, header_lines)
       util.err_message "No source position for this predicate"
       return
     end
-    vim.cmd "wincmd p"
+    -- in another window, keeping the table
+    local win = util.other_window(bufnr)
+    if win then
+      vim.api.nvim_set_current_win(win)
+    else
+      vim.cmd "aboveleft split"
+    end
     vim.cmd("edit " .. vim.fn.fnameescape(file))
     pcall(vim.api.nvim_win_set_cursor, 0, { line, math.max(col - 1, 0) })
   end, { buffer = bufnr, desc = "Go to the predicate" })
