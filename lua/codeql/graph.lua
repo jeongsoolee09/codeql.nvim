@@ -603,10 +603,10 @@ function M.tree_layout(successors, roots, texts)
     local width = 0
     for _, char in ipairs(vim.fn.split(text, "\\zs")) do
       cells[row][column + width] = char
-      for k = 1, vim.fn.strdisplaywidth(char) - 1 do
+      for k = 1, vim.api.nvim_strwidth(char) - 1 do
         cells[row][column + width + k] = ""
       end
-      width = width + math.max(1, vim.fn.strdisplaywidth(char))
+      width = width + math.max(1, vim.api.nvim_strwidth(char))
     end
     return width
   end
