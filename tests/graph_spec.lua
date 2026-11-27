@@ -101,6 +101,12 @@ describe("graph layout", function()
     end, graph.layout(successors))
   end
 
+  local function rows(list)
+    return vim.tbl_map(function(row)
+      return row.node
+    end, list)
+  end
+
   it("splits branches off side by side and merges them back into the lane of their node", function()
     assert.same({
       { { { 1, 1, {} } }, "o-.", "| |" },
@@ -138,6 +144,23 @@ describe("graph layout", function()
       { "o-.", "o o", "o-'-.", "o   o", "o---'" },
       diagram { { 2, 3 }, { 4 }, { 4 }, { 5, 6 }, { 7 }, { 7 }, {} }
     )
+  end)
+
+  it("folds away the nodes only reached through folded nodes", function()
+    local g = graph.graph(diamond)
+    -- the join is still reached through the other branch
+    assert.same({ true, true, true, true }, graph.visible(g.successors, g.predecessors, { [2] = true }))
+    assert.same({ [1] = true }, graph.visible(g.successors, g.predecessors, { [1] = true }))
+    local view = graph.collapse(g, { [2] = true, [3] = true })
+    assert.same({ [1] = true, [2] = true, [3] = true }, view.visible)
+    assert.same({ [2] = 1, [3] = 1 }, view.hidden)
+    assert.same({ "o-.", "o o" }, rows(view.rows))
+    -- the graph itself stays as it is
+    assert.same({ "o-.", "o o", "o-'" }, rows(g.rows))
+    assert.same({}, graph.collapse(g, {}).hidden)
+    -- cycles no node without predecessors leads to are reached from their first node
+    local cycle = graph.graph 'digraph {\n  0["label"="a"; ];\n  1["label"="b"; ];\n  1 -> 0[];\n  0 -> 1[];\n}'
+    assert.same({ [1] = true }, graph.visible(cycle.successors, cycle.predecessors, { [1] = true }))
   end)
 
   it("gives separate parts of a graph rows of their own", function()
@@ -268,21 +291,21 @@ describe("AST graphs", function()
       return vim.api.nvim_buf_get_lines(bufnr, 0, state.height, false)
     end
     assert.equals(5, state.selected)
-    assert.same({ "  [CallExpr] +3", "  [ExprStmt]" }, press "zM")
+    assert.same({ "  [CallExpr] [+3]", "  [ExprStmt]" }, press "zM")
     -- the parent of a node selected inside a folded subtree is unfolded
     press "K"
     assert.equals(1, state.selected)
     assert.same({
       "  [CallExpr]─┬─[VarRef]",
-      "             └─(Arguments) +1",
+      "             └─(Arguments) [+1]",
       "  [ExprStmt]",
     }, press "l")
     assert.equals(2, state.selected)
-    assert.same({ "  [CallExpr] +3", "  [ExprStmt]" }, press "hzc")
+    assert.same({ "  [CallExpr] [+3]", "  [ExprStmt]" }, press "hzc")
     -- like zo in vim, folds inside the subtree stay
-    assert.equals("             └─(Arguments) +1", press("zo")[2])
-    assert.equals("  [CallExpr] +3", press("za")[1])
-    assert.equals("             └─(Arguments) +1", press("za")[2])
+    assert.equals("             └─(Arguments) [+1]", press("zo")[2])
+    assert.equals("  [CallExpr] [+3]", press("za")[1])
+    assert.equals("             └─(Arguments) [+1]", press("za")[2])
     assert.equals("             └─(Arguments)───[Literal]", press("zR")[2])
     vim.cmd "silent! %bwipeout!"
   end)
@@ -563,6 +586,33 @@ describe("graph viewer", function()
     state.trail = {}
     press "k"
     assert.same(2, state.selected)
+  end)
+
+  it("folds the nodes that can only be reached through the selected node", function()
+    local function diagram()
+      return vim.list_slice(lines(), 1, state.height)
+    end
+    -- the nodes after a branch join stay
+    press "j"
+    press "<Tab>"
+    assert.same({ "No nodes to fold below then", vim.log.levels.WARN }, notified[#notified])
+    press "k"
+    press "<Tab>"
+    assert.same({ "  +  if (x) [+3]  a.js:1" }, diagram())
+    assert.equals(
+      "  j/k successor/predecessor   l/h beside   J/K root   <Tab>/za fold   t turn   <CR> visit   g<CR> pick   f format   q quit",
+      lines()[#lines()]
+    )
+    -- going down unfolds it
+    press "j"
+    assert.same({ 2, { 1 } }, selected())
+    assert.equals("  o-.  if (x)  a.js:1", diagram()[1])
+    -- folding all keeps the selection in sight, on the node hiding it
+    press "zM"
+    assert.same({ 1, {} }, selected())
+    assert.same({ "  +  if (x) [+3]  a.js:1" }, diagram())
+    press "<S-Tab>"
+    assert.equals(3, #diagram())
   end)
 
   it("selects the node whose label or lane is at the cursor", function()
