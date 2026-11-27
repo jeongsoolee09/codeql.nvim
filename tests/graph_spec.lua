@@ -781,6 +781,7 @@ describe("graph viewer", function()
     vim.cmd.bwipeout(bufnr)
     vim.cmd "only"
     local query = vim.api.nvim_get_current_win()
+    local query_buffer = vim.api.nvim_get_current_buf()
     vim.cmd "vsplit"
     vim.cmd.enew()
     local source = vim.api.nvim_get_current_buf()
@@ -789,14 +790,22 @@ describe("graph viewer", function()
     assert.equals(query, vim.api.nvim_get_current_win())
     assert.equals(bufnr, vim.api.nvim_win_get_buf(query))
     assert.equals(source, vim.api.nvim_win_get_buf(vim.fn.win_getid(vim.fn.winnr "#")))
-    -- but not in the panel
-    vim.cmd.bwipeout(bufnr)
+    -- another graph goes in its place, and quitting shows what was there
+    vim.cmd.wincmd "p"
+    local other = graph.open(write 'digraph {\n  0["label"="a"; ];\n}')
+    assert.equals(other, vim.api.nvim_win_get_buf(query))
+    press "q"
+    assert.equals(query_buffer, vim.api.nvim_win_get_buf(query))
+    assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+    -- but not in the panel, so that quitting closes the new window
     vim.cmd "only"
     vim.bo.filetype = "codeql_panel"
     vim.cmd "vsplit"
     vim.cmd.enew()
     bufnr = graph.open(write(diamond), diamond_nodes)
     assert.equals(3, #vim.api.nvim_tabpage_list_wins(0))
+    press "q"
+    assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
   end)
 
   it("shows the dot source of graphs it can't draw", function()
