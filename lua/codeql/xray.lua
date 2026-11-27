@@ -793,7 +793,7 @@ local function colors(state)
   local numbers, n = {}, 0
   for _, def in ipairs(state.defs) do
     for _, kind in ipairs { "DIL", "RA" } do
-      if state.coded[kind][def] and not numbers[def] then
+      if (state.coded[kind][def] or state.regioned and state.regioned[def]) and not numbers[def] then
         n = n + 1
         numbers[def] = n
       end
@@ -866,11 +866,29 @@ local function activate(state, def, origin)
     reveal(src_win, def.srow)
   end
   for _, view in ipairs(state.views) do
-    local first
+    local first, marked = nil, {}
+    local function mark(row, col, end_col)
+      if not marked[row .. ":" .. col] then
+        marked[row .. ":" .. col] = true
+        vim.api.nvim_buf_set_extmark(view.buf, active_ns, row, col, {
+          end_col = end_col,
+          hl_group = "CodeqlXrayActive",
+          priority = 5000,
+          strict = false,
+        })
+      end
+    end
     for _, span in ipairs(view.spans) do
       if span.def == def then
         mark_lines(view.buf, active_ns, span.first, span.last, "CodeqlXrayActive", 5000)
         first = first or span.first
+      end
+    end
+    -- the code of its users it went into
+    for _, region in ipairs(state.regions and state.regions[view] or {}) do
+      if region.def == def then
+        mark(region.row, region.first, region.last)
+        first = first or region.row
       end
     end
     -- the DIL names a class inlined into its users in the types of their variables
@@ -881,11 +899,7 @@ local function activate(state, def, origin)
       for _, mention in ipairs(mentions) do
         local col = line:find(mention, 1, true)
         if col then
-          vim.api.nvim_buf_set_extmark(view.buf, active_ns, row - 1, col - 1, {
-            end_col = col - 1 + #mention,
-            hl_group = "CodeqlXrayActive",
-            priority = 5000,
-          })
+          mark(row - 1, col - 1, col - 1 + #mention)
           first = first or row - 1
         end
       end
@@ -894,11 +908,7 @@ local function activate(state, def, origin)
     if def.shape then
       for _, c in ipairs(comments(view)) do
         if c.def ~= def and vim.tbl_contains(c.shapes, def.shape) then
-          vim.api.nvim_buf_set_extmark(view.buf, active_ns, c.row, c.first, {
-            end_col = c.last,
-            hl_group = "CodeqlXrayActive",
-            priority = 5000,
-          })
+          mark(c.row, c.first, c.last)
           first = first or c.row
         end
       end
@@ -927,10 +937,10 @@ local function uncoded(state, def)
   return kinds
 end
 
--- the names of the definitions with code in any of KINDS a definition was
--- inlined into, through the ones without code using it
+-- the definitions with code in any of KINDS a definition was inlined into,
+-- through the ones without code using it
 local function inlined_into(state, def, kinds)
-  local names, seen = {}, { [def] = true }
+  local users, seen = {}, { [def] = true }
   local function visit(d)
     for _, user in ipairs(state.users[d] or {}) do
       if not seen[user] then
@@ -940,7 +950,7 @@ local function inlined_into(state, def, kinds)
           return not vim.tbl_contains(missing, kind)
         end, kinds) > 0
         if coded then
-          table.insert(names, user.name)
+          table.insert(users, user)
         else
           visit(user)
         end
@@ -948,12 +958,175 @@ local function inlined_into(state, def, kinds)
     end
   end
   visit(def)
+  return users
+end
+
+-- the relation names in a LINE of a dump, each with its columns
+local function names_in(line)
+  local out, quoted = {}, {}
+  for first, last in line:gmatch "()/%*.-%*/()" do
+    for i = first, last - 1 do
+      quoted[i] = true
+    end
+  end
+  for first, name, last in line:gmatch "()`([^`]+)`()" do
+    out[#out + 1] = { first = first - 1, last = last - 1, name = name }
+    for i = first, last - 1 do
+      quoted[i] = true
+    end
+  end
+  for first, name, last in line:gmatch "()([%w_#@$][%w_#:.@$/]*)()" do
+    if not quoted[first] and (name:find("::", 1, true) or name:find("#", 1, true) or name:find "/%d") then
+      out[#out + 1] = { first = first - 1, last = last - 1, name = name }
+    end
+  end
+  return out
+end
+
+-- the name of the predicate or class a relation NAME is of, like getFile of
+-- `#AST::AstNode.getFile/0#dispred#dec40f60Merge`
+local function component(name)
+  name = name:gsub("^#+", ""):gsub("<.*>", ""):match "^[^/#]*"
+  return name:match "([%w_]+)$"
+end
+
+-- words followed by a parenthesis that aren't calls of predicates
+local not_calls = set {
+  "exists",
+  "forall",
+  "forex",
+  "count",
+  "strictcount",
+  "sum",
+  "strictsum",
+  "min",
+  "max",
+  "avg",
+  "concat",
+  "strictconcat",
+  "rank",
+  "any",
+  "not",
+  "if",
+  "unique",
+  "pragma",
+  "bindingset",
+  "language",
+}
+
+-- the names of the predicates DEF calls in its own code, not in the
+-- definitions inside it
+local function calls(state, lines, def)
+  local names = {}
+  local tokens = tokenize(vim.list_slice(lines, def.srow + 1, def.erow + 1))
+  for i, token in ipairs(tokens) do
+    local nxt = tokens[i + 1]
+    if
+      token.id
+      and nxt
+      and nxt.v == "("
+      and token.v ~= def.name
+      and not not_calls[token.v]
+      and M.def_at(state.defs, def.srow + token.row) == def
+    then
+      names[token.v] = true
+    end
+  end
   return names
+end
+
+-- the parts of the code of their users a definition without code in a dump
+-- went into there, for each view: the relation of the definition, those of
+-- the predicates it calls, and for a class the types naming it in the DIL
+-- and the columns of the variables of those types in the RA
+local function find_regions(state)
+  local regions, regioned = {}, {}
+  local by_kind = {}
+  for _, view in ipairs(state.views) do
+    regions[view] = {}
+    by_kind[view.kind] = view
+  end
+  if not state.result then
+    return regions, regioned
+  end
+  local lines = vim.api.nvim_buf_get_lines(state.src, 0, -1, false)
+  for _, def in ipairs(state.defs) do
+    local kinds = uncoded(state, def)
+    if #kinds > 0 and not state.unused[def.name] then
+      local into = inlined_into(state, def, kinds)
+      local called, keys, vars = calls(state, lines, def), set(def.keys), {}
+      local mentions = def.kind == "class"
+          and vim.tbl_map(function(key)
+            return "/* " .. state.module .. "::" .. key .. " */"
+          end, def.keys)
+        or {}
+      for _, kind in ipairs { "DIL", "RA" } do
+        local view = by_kind[kind]
+        for _, span in ipairs(view and vim.tbl_contains(kinds, kind) and view.spans or {}) do
+          local inside = span.def
+            and #vim.tbl_filter(function(user)
+                return span.def.srow >= user.srow and span.def.erow <= user.erow
+              end, into)
+              > 0
+          for row = span.first, inside and span.last or -1 do
+            local line = view.lines[row + 1]
+            local function add(first, last)
+              table.insert(regions[view], { row = row, first = first, last = last, def = def })
+              regioned[def] = true
+            end
+            for _, mention in ipairs(mentions) do
+              local init = 1
+              while true do
+                local first, last = line:find(mention, init, true)
+                if not first then
+                  break
+                end
+                add(first - 1, last)
+                -- the variable of the type, like input of
+                -- /* Q::RouteInput */ DataFlowNode#4b85de1 input,
+                local var = (line:sub(last + 1):match "^([^,)|]*)" or ""):match "([%w_]+)%s*$"
+                if var then
+                  vars[var] = true
+                end
+                init = last + 1
+              end
+            end
+            for _, n in ipairs(names_in(line)) do
+              if keys[M.key(n.name, state.module) or ""] or called[component(n.name) or ""] then
+                add(n.first, n.last)
+              end
+            end
+            if kind == "RA" then
+              local head = line:find ":%-%s*$"
+              for var in pairs(vars) do
+                for _, pattern in ipairs { "()'" .. var .. "'()", head and "()%f[%w_]" .. var .. "%f[^%w_]()" } do
+                  for first, last in line:gmatch(pattern) do
+                    add(first - 1, last - 1)
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return regions, regioned
+end
+
+-- the definition of the region of VIEW at ROW and COL, if any
+local function region_at(state, view, row, col)
+  for _, region in ipairs(state.regions and state.regions[view] or {}) do
+    if region.row == row and region.first <= col and col < region.last then
+      return region.def
+    end
+  end
 end
 
 -- colors the definitions of the query and their code in the views
 local function paint(state)
   vim.api.nvim_buf_clear_namespace(state.src, ns, 0, -1)
+  state.regions, state.regioned = find_regions(state)
   local numbers = colors(state)
   for _, def in ipairs(state.defs) do
     local n = numbers[def]
@@ -969,6 +1142,14 @@ local function paint(state)
         mark_lines(view.buf, ns, span.first, span.last, "CodeqlXray" .. numbers[span.def], 100)
       end
     end
+    for _, region in ipairs(state.regions[view] or {}) do
+      vim.api.nvim_buf_set_extmark(view.buf, ns, region.row, region.first, {
+        end_col = region.last,
+        hl_group = "CodeqlXray" .. numbers[region.def],
+        priority = 200,
+        strict = false,
+      })
+    end
   end
   if not state.result then
     return
@@ -977,7 +1158,11 @@ local function paint(state)
     local kinds = uncoded(state, def)
     if #kinds > 0 then
       local why = state.unused[def.name] and "unused" or "inlined"
-      local into = why == "inlined" and inlined_into(state, def, kinds) or {}
+      local into = why == "inlined"
+          and vim.tbl_map(function(user)
+            return user.name
+          end, inlined_into(state, def, kinds))
+        or {}
       if #into > 0 then
         why = why .. " into " .. table.concat(into, ", ")
       end
@@ -1886,8 +2071,9 @@ local function add_view(state, kind, name)
     group = state.group,
     buffer = view.buf,
     callback = function()
-      local span = span_at(view, vim.api.nvim_win_get_cursor(0)[1] - 1)
-      local def = span and span.def
+      local cursor = vim.api.nvim_win_get_cursor(0)
+      local span = span_at(view, cursor[1] - 1)
+      local def = region_at(state, view, cursor[1] - 1, cursor[2]) or span and span.def
       if def and def ~= state.active then
         activate(state, def, view)
       end

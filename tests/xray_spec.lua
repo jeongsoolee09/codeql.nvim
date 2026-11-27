@@ -305,6 +305,21 @@ local function open_xray(kinds, name, lines, dumps)
   return state, src
 end
 
+-- the text under each mark within a line, with its group
+local function spans(bufnr, name)
+  local out = {}
+  for _, m in
+    ipairs(vim.api.nvim_buf_get_extmarks(bufnr, vim.api.nvim_create_namespace(name), 0, -1, { details = true }))
+  do
+    local d = m[4]
+    if d.end_row == m[2] and d.end_col then
+      local text = vim.api.nvim_buf_get_text(bufnr, m[2], m[3], m[2], d.end_col, {})[1]
+      table.insert(out, string.format("%d %s %s", m[2], text, d.hl_group))
+    end
+  end
+  return out
+end
+
 local function marks(bufnr, name)
   local out = {}
   for _, m in
@@ -352,12 +367,16 @@ describe("xray buffers", function()
       "  `Deep::Inner::big/2#0154355b`(b, n)",
       "}",
     }, lines())
-    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(buf, "codeql_xray"))
+    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray4", "10-9 CodeqlXray2" }, marks(buf, "codeql_xray"))
+    -- Big has no DIL of its own, but its characteristic predicate went into
+    -- the select, calling big
+    assert.are.same({ "10 `Deep::Inner::big/2#0154355b` CodeqlXray2" }, spans(buf, "codeql_xray"))
     local src_marks = marks(src, "codeql_xray")
-    -- big has DIL, lines has only RA, and both keep their colors in either
+    -- big has DIL, lines has only RA, and all keep their colors in either
     assert.is_true(vim.tbl_contains(src_marks, "4-5 CodeqlXray1"))
-    assert.is_true(vim.tbl_contains(src_marks, "11-13 CodeqlXray2"))
-    assert.is_true(vim.tbl_contains(src_marks, "23-25 CodeqlXray3"))
+    assert.is_true(vim.tbl_contains(src_marks, "7-14 CodeqlXray2"))
+    assert.is_true(vim.tbl_contains(src_marks, "11-13 CodeqlXray3"))
+    assert.is_true(vim.tbl_contains(src_marks, "23-25 CodeqlXray4"))
     -- lines is used by files, without DIL, and the select clause
     assert.is_true(vim.tbl_contains(src_marks, "11 no DIL: inlined into select"))
     assert.is_true(vim.tbl_contains(src_marks, "21 no DIL: unused"))
@@ -400,7 +419,7 @@ describe("xray buffers", function()
     local row = vim.api.nvim_win_get_cursor(0)[1]
     assert.are.same({ "overlayLocal", "`Lib::helper/1#11`(int x)" }, vim.list_slice(lines(), row, row + 1))
     -- peeked blocks have no definition in the query
-    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray3" }, marks(buf, "codeql_xray"))
+    assert.are.same({ "0-6 CodeqlXray1", "8-11 CodeqlXray4", "10-9 CodeqlXray2" }, marks(buf, "codeql_xray"))
   end)
 
   it("follows the definitions as the query is edited", function()
@@ -497,8 +516,9 @@ describe("xray columns", function()
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = dil_view.buf })
     assert.are.same({ "4-5 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
-    -- big is inlined into the RA of lines
-    assert.are.same({}, marks(ra_view.buf, "codeql_xray_active"))
+    -- big is inlined into the RA of lines, which scans it
+    assert.are.same({ "3 `Deep::Inner::big/2#0154355b` CodeqlXrayActive" }, spans(ra_view.buf, "codeql_xray_active"))
+    assert.are.same({ "3 `Deep::Inner::big/2#0154355b` CodeqlXray1" }, spans(ra_view.buf, "codeql_xray"))
   end)
 
   it("scrolls the other dumps to the definition at the cursor", function()
@@ -862,19 +882,11 @@ describe("xray columns", function()
     vim.api.nvim_win_set_cursor(win, { 1, 0 })
     vim.api.nvim_win_set_cursor(0, { 8, 0 })
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
-    local found = vim.api.nvim_buf_get_extmarks(
-      dil_view.buf,
-      vim.api.nvim_create_namespace "codeql_xray_active",
-      0,
-      -1,
-      { details = true }
-    )
-    assert.are.equal(1, #found)
-    local m = found[1]
-    assert.are.equal(
-      "/* Deep::Inner::Big */",
-      vim.api.nvim_buf_get_text(dil_view.buf, m[2], m[3], m[2], m[4].end_col, {})[1]
-    )
+    -- and the call of its characteristic predicate, once each
+    assert.are.same({
+      "8 /* Deep::Inner::Big */ CodeqlXrayActive",
+      "10 `Deep::Inner::big/2#0154355b` CodeqlXrayActive",
+    }, spans(dil_view.buf, "codeql_xray_active"))
     -- and scrolls to them
     assert.are.equal(9, vim.fn.line("w0", win))
   end)
@@ -883,6 +895,112 @@ describe("xray columns", function()
     vim.cmd("bwipeout " .. ra_view.buf)
     assert.are.same({ dil_view }, state.views)
     assert.are.equal(state, xray.get(src))
+  end)
+end)
+
+-- Route.ql, a class inlined into the select
+local route = {
+  "import javascript", -- 0
+  'predicate isRoute(File f) { f.getBaseName() = "r.js" }', -- 1
+  "class Input extends DataFlow::Node {", -- 2
+  "  Input() { isRoute(this.getFile()) }", -- 3
+  "  string kind() { result = super.getSourceType() }", -- 4
+  "}", -- 5
+  "from Input i", -- 6
+  "select i, i.kind()", -- 7
+}
+
+local route_dil = {
+  "`Route::isRoute/1#aa`(/* Files::File */ interned unique entity f)",
+  '{ `Files::File.getBaseName/0#dispred#bb`(f, "r.js") }',
+  "",
+  "#select(/* Route::Input */ DataFlowNode#4b input, string kind)",
+  "{",
+  "  `Route::isRoute/1#aa`(`AST::AstNode.getFile/0#dispred#cc`(input)) and",
+  "  `DataFlow::Node.getSourceType/0#dd`(input, kind) and",
+  "  `Lib::Input.kind/0#ee`(input, _)",
+  "}",
+}
+
+local route_ra = {
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  `Route::isRoute/1#aa`(int f) :- ",
+  "    {1} r1 = SCAN `Files::File.getBaseName/0#dispred#bb` OUTPUT In.0",
+  "    return r1",
+  "",
+  "EVALUATE NONRECURSIVE RELATION:",
+  "  #select(numbered_tuple input, string kind) :- ",
+  "    {1} r1 = JOIN `Route::isRoute/1#aa` WITH `AST::AstNode.getFile/0#dispred#cc` ON In.0 OUTPUT Rhs.0 'input'",
+  "    {2} r2 = JOIN r1 WITH `DataFlow::Node.getSourceType/0#dd` ON In.0 OUTPUT In.0 'input', Rhs.1 'kind'",
+  "    return r2",
+}
+
+describe("xray inlined definitions", function()
+  local state, src, dil_view, ra_view
+
+  before_each(function()
+    state, src = open_xray({ "DIL", "RA" }, "Route", route, { DIL = route_dil, RA = route_ra })
+    dil_view, ra_view = state.views[1], state.views[2]
+  end)
+
+  after_each(function()
+    xray.close(src)
+    vim.cmd("bwipeout! " .. src)
+  end)
+
+  it("color the code of their users they went into", function()
+    -- each definition in its own color, even with no code of its own
+    local src_marks = marks(src, "codeql_xray")
+    assert.is_true(vim.tbl_contains(src_marks, "1-1 CodeqlXray1"))
+    assert.is_true(vim.tbl_contains(src_marks, "2-5 CodeqlXray2"))
+    assert.is_true(vim.tbl_contains(src_marks, "4-4 CodeqlXray3"))
+    assert.is_true(vim.tbl_contains(src_marks, "6-7 CodeqlXray4"))
+    assert.is_true(vim.tbl_contains(src_marks, "2 no DIL or RA: inlined into select"))
+    -- the class: the type naming it and the predicates its characteristic
+    -- predicate calls; its member: the predicate it calls
+    assert.are.same({
+      "3 /* Route::Input */ CodeqlXray2",
+      "5 `Route::isRoute/1#aa` CodeqlXray2",
+      "5 `AST::AstNode.getFile/0#dispred#cc` CodeqlXray2",
+      "6 `DataFlow::Node.getSourceType/0#dd` CodeqlXray3",
+    }, spans(dil_view.buf, "codeql_xray"))
+    -- and in the RA the columns of the variables of the class
+    assert.are.same({
+      "6 input CodeqlXray2",
+      "7 `Route::isRoute/1#aa` CodeqlXray2",
+      "7 `AST::AstNode.getFile/0#dispred#cc` CodeqlXray2",
+      "7 'input' CodeqlXray2",
+      "8 `DataFlow::Node.getSourceType/0#dd` CodeqlXray3",
+      "8 'input' CodeqlXray2",
+    }, spans(ra_view.buf, "codeql_xray"))
+  end)
+
+  it("follow the cursor from the query to their code and back", function()
+    vim.api.nvim_win_set_cursor(0, { 5, 0 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = src })
+    assert.are.same(
+      { "6 `DataFlow::Node.getSourceType/0#dd` CodeqlXrayActive" },
+      spans(dil_view.buf, "codeql_xray_active")
+    )
+    assert.are.same(
+      { "8 `DataFlow::Node.getSourceType/0#dd` CodeqlXrayActive" },
+      spans(ra_view.buf, "codeql_xray_active")
+    )
+
+    vim.cmd "3wincmd w"
+    -- on the columns of the class in the select
+    vim.api.nvim_win_set_cursor(0, { 9, 83 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = ra_view.buf })
+    assert.are.same({ "2-5 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
+    assert.are.same({
+      "3 /* Route::Input */ CodeqlXrayActive",
+      "5 `Route::isRoute/1#aa` CodeqlXrayActive",
+      "5 `AST::AstNode.getFile/0#dispred#cc` CodeqlXrayActive",
+    }, spans(dil_view.buf, "codeql_xray_active"))
+    -- elsewhere in the select, even past them
+    vim.api.nvim_win_set_cursor(0, { 9, 95 })
+    vim.api.nvim_exec_autocmds("CursorMoved", { buffer = ra_view.buf })
+    assert.are.same({ "6-7 CodeqlXrayActive" }, marks(src, "codeql_xray_active"))
   end)
 end)
 
