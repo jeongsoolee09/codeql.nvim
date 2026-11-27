@@ -668,14 +668,14 @@ local pulse_timer
 
 function M.highlight_range(bufnr, opts)
   local style = config.values.panel and config.values.panel.highlight_visited
-  if style == nil then
+  if style == nil or opts.hl_group then
     style = "range"
   end
   vim.api.nvim_buf_clear_namespace(bufnr, opts.range_ns, 0, -1)
   if not style or not opts.startLine or opts.startLine < 1 then
     return
   end
-  local hlgroup = style == "pulse" and "CodeqlPulse" or "CodeqlRange"
+  local hlgroup = opts.hl_group or (style == "pulse" and "CodeqlPulse" or "CodeqlRange")
   if style == "pulse" then
     local uv = vim.uv or vim.loop
     if pulse_timer then

@@ -171,13 +171,15 @@ describe("graph viewer", function()
 
   before_each(function()
     visited, notified = {}, {}
-    panel.jump_to_node = function(node)
-      table.insert(visited, node.url.startLine)
+    panel.jump_to_node = function(node, opts)
+      if not opts.stay_in_panel then
+        table.insert(visited, node.url.startLine)
+      end
     end
     vim.notify = function(msg, level)
       table.insert(notified, { msg, level })
     end
-    config.values.graph = { format = "text", image_format = "svg" }
+    config.values.graph = { format = "text", image_format = "svg", follow_source = false }
     bufnr = graph.open(write(diamond), diamond_nodes)
     state = graph._state(bufnr)
   end)
@@ -418,6 +420,49 @@ describe("graph viewer", function()
     vim.ui.open, vim.system = open, system
     assert.matches("%.svg$", rendered.opened)
     assert.matches("^// Opened .*%.svg in an external viewer$", lines()[1])
+  end)
+
+  it("follows the source of the selected node without leaving the graph", function()
+    vim.cmd "silent! %bwipeout!"
+    config.values.graph.follow_source = true
+    local source = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_lines(source, 0, -1, false, { "if (x)", "  then", "  else", "join" })
+    local followed = {}
+    panel.jump_to_node = function(node, opts)
+      table.insert(followed, { node.url.startLine, opts.stay_in_panel, opts.hl_group })
+      -- like the panel, which leaves the target window unless told to stay
+      vim.api.nvim_win_set_buf(opts.target_winid, source)
+      vim.api.nvim_set_current_win(opts.target_winid)
+      vim.api.nvim_buf_add_highlight(source, opts.range_ns, opts.hl_group, node.url.startLine - 1, 0, -1)
+    end
+    bufnr = graph.open(write(diamond), diamond_nodes)
+    state = graph._state(bufnr)
+    local function highlights()
+      return #vim.api.nvim_buf_get_extmarks(source, -1, 0, -1, {})
+    end
+    assert.same({ { 1, true, "CodeqlFollowSource" } }, followed)
+    assert.equals(bufnr, vim.api.nvim_get_current_buf())
+    assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+    press "jl"
+    assert.same({ 2, true, "CodeqlFollowSource" }, followed[2])
+    assert.same({ 3, true, "CodeqlFollowSource" }, followed[3])
+    assert.equals(bufnr, vim.api.nvim_get_current_buf())
+    assert.equals(1, highlights())
+    -- the highlight goes with the text diagram
+    vim.fn.executable = function()
+      return 0
+    end
+    press "f"
+    assert.equals(0, highlights())
+    assert.equals(3, #followed)
+    press "f"
+    assert.equals(1, highlights())
+    vim.cmd.bwipeout(bufnr)
+    assert.equals(0, highlights())
+    -- and can be turned off
+    config.values.graph.follow_source = false
+    bufnr = graph.open(write(diamond), diamond_nodes)
+    assert.equals(4, #followed)
   end)
 
   it("shows the dot source of graphs it can't draw", function()

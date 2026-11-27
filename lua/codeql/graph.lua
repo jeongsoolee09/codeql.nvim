@@ -30,6 +30,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace "codeql_graph"
 local details_ns = vim.api.nvim_create_namespace "codeql_graph_details"
+local follow_ns = vim.api.nvim_create_namespace "codeql_graph_follow"
 
 -- state of the graph buffers, by buffer number
 local graphs = {}
@@ -37,6 +38,7 @@ local graphs = {}
 vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, reverse = true })
 vim.api.nvim_set_hl(0, "CodeqlGraphSelectedLabel", { default = true, bold = true })
 vim.api.nvim_set_hl(0, "CodeqlGraphButton", { default = true, link = "Underlined" })
+vim.api.nvim_set_hl(0, "CodeqlFollowSource", { default = true, link = "Visual" })
 
 -- reads the dot string starting at index I of S, after its opening quote,
 -- returns it unescaped and the index of its closing quote
@@ -645,6 +647,89 @@ local function set_winbar(state)
   end
 end
 
+local function warn(msg)
+  vim.notify(msg, vim.log.levels.WARN, { title = "CodeQL" })
+end
+
+-- returns the window to show the nodes of the graph of STATE in: the
+-- previous window or another one of the tab, or else a new one
+local function source_window(state)
+  local candidates = { vim.fn.win_getid(vim.fn.winnr "#") }
+  vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
+  for _, win in ipairs(candidates) do
+    if
+      win ~= 0
+      and vim.api.nvim_win_get_buf(win) ~= state.bufnr
+      and vim.api.nvim_win_get_config(win).relative == ""
+      and not vim.tbl_contains({ "codeql_panel", "codeql_performance" }, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
+    then
+      return win
+    end
+  end
+  vim.cmd "aboveleft vsplit"
+  local win = vim.api.nvim_get_current_win()
+  vim.cmd.wincmd "p"
+  return win
+end
+
+-- shows the location of NODE of a graph like a result of the panel, see
+-- `panel.jump_to_node` for OPTS
+local function jump(node, opts)
+  -- bqrs end columns are inclusive, panel nodes use exclusive ones
+  local url = vim.deepcopy(node.url)
+  if url.endColumn then
+    url.endColumn = url.endColumn + 1
+  end
+  require("codeql.panel").jump_to_node({
+    label = node.label,
+    filename = util.uri_to_fname(url.uri),
+    line = url.startLine,
+    url = url,
+    visitable = true,
+  }, opts)
+end
+
+-- visits the location of node ID of the graph of STATE
+local function visit(state, id)
+  local node = state.nodes and state.nodes[id]
+  if not state.nodes then
+    return warn "The node locations of this graph are unknown"
+  elseif not node.url then
+    return warn(string.format("Node %s has no location", label(state, id)))
+  end
+  jump(node, { target_winid = source_window(state) })
+end
+
+-- removes the highlight of the source of the selected node
+local function unfollow(state)
+  if state.followed and vim.api.nvim_buf_is_valid(state.followed) then
+    vim.api.nvim_buf_clear_namespace(state.followed, follow_ns, 0, -1)
+  end
+  state.followed = nil
+end
+
+-- shows the source of the selected node of the diagram of STATE in another
+-- window, highlighted, without leaving the graph
+local function follow(state)
+  unfollow(state)
+  local node = state.format == "text" and state.nodes and state.nodes[state.selected]
+  if
+    (config.values.graph or {}).follow_source == false
+    or not (node and node.url)
+    or vim.api.nvim_get_current_buf() ~= state.bufnr
+  then
+    return
+  end
+  local win, target = vim.api.nvim_get_current_win(), source_window(state)
+  jump(node, { target_winid = target, stay_in_panel = true, range_ns = follow_ns, hl_group = "CodeqlFollowSource" })
+  if vim.api.nvim_win_is_valid(target) then
+    state.followed = vim.api.nvim_win_get_buf(target)
+  end
+  if vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_set_current_win(win)
+  end
+end
+
 -- returns the node of the diagram of STATE at its LINE and byte COLUMN, both
 -- 0-based: the node whose label is there, or else the one of the nearest lane
 local function node_at(state, line, column)
@@ -691,6 +776,7 @@ local function select(state, id, trail)
   for _, win in ipairs(windows(state.bufnr)) do
     vim.api.nvim_win_set_cursor(win, { place.row, column })
   end
+  follow(state)
 end
 
 -- draws the diagram of STATE, the labels of the nodes of a row following it
@@ -785,6 +871,7 @@ end
 
 -- draws the graph of STATE in its format
 local function render(state)
+  unfollow(state)
   vim.api.nvim_buf_clear_namespace(state.bufnr, ns, 0, -1)
   vim.api.nvim_buf_clear_namespace(state.bufnr, details_ns, 0, -1)
   vim.bo[state.bufnr].syntax = ""
@@ -808,10 +895,6 @@ local function current()
     util.err_message "Not a CodeQL graph buffer"
   end
   return state
-end
-
-local function warn(msg)
-  vim.notify(msg, vim.log.levels.WARN, { title = "CodeQL" })
 end
 
 -- returns the node the selected node was reached from: the previously
@@ -914,49 +997,6 @@ end
 
 function actions.backward(state)
   switch(state, -1)
-end
-
--- returns the window to show the nodes of the graph of STATE in: the
--- previous window or another one of the tab, or else a new one
-local function source_window(state)
-  local candidates = { vim.fn.win_getid(vim.fn.winnr "#") }
-  vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
-  for _, win in ipairs(candidates) do
-    if
-      win ~= 0
-      and vim.api.nvim_win_get_buf(win) ~= state.bufnr
-      and vim.api.nvim_win_get_config(win).relative == ""
-      and not vim.tbl_contains({ "codeql_panel", "codeql_performance" }, vim.bo[vim.api.nvim_win_get_buf(win)].filetype)
-    then
-      return win
-    end
-  end
-  vim.cmd "aboveleft vsplit"
-  local win = vim.api.nvim_get_current_win()
-  vim.cmd.wincmd "p"
-  return win
-end
-
--- visits the location of node ID of the graph of STATE
-local function visit(state, id)
-  local node = state.nodes and state.nodes[id]
-  if not state.nodes then
-    return warn "The node locations of this graph are unknown"
-  elseif not node.url then
-    return warn(string.format("Node %s has no location", label(state, id)))
-  end
-  -- bqrs end columns are inclusive, panel nodes use exclusive ones
-  local url = vim.deepcopy(node.url)
-  if url.endColumn then
-    url.endColumn = url.endColumn + 1
-  end
-  require("codeql.panel").jump_to_node({
-    label = node.label,
-    filename = util.uri_to_fname(url.uri),
-    line = url.startLine,
-    url = url,
-    visitable = true,
-  }, { target_winid = source_window(state) })
 end
 
 -- returns the button of the details below the diagram at LINE and byte
@@ -1166,6 +1206,9 @@ local function graph_buffer(dot_path)
     group = group,
     buffer = bufnr,
     callback = function()
+      if graphs[bufnr] then
+        unfollow(graphs[bufnr])
+      end
       graphs[bufnr] = nil
       vim.api.nvim_del_augroup_by_id(group)
     end,

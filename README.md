@@ -145,6 +145,7 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - panel.pulse_duration: How long a `"pulse"` lasts in milliseconds (default: 600)
 - graph.format: How graph results are shown at first: `"text"`, `"dot"` or an image format of graphviz (default: `"text"`)
 - graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
+- graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
 
 eg:
 
@@ -271,6 +272,8 @@ Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text
 ```
 
 Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. The selected node is drawn as `x` and described below the diagram, with its predecessors and successors.
+
+As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off.
 
 - `j` / `n` / `<C-n>` / `<Down>`: select a successor, the one below the node if any
 - `k` / `p` / `<C-p>` / `<Up>`: go back to the node the selected one was reached from

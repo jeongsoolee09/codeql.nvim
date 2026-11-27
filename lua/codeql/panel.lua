@@ -978,6 +978,7 @@ function M.jump_to_node(node, opts)
   -- go to the target window
   vim.fn.win_gotoid(target_winid)
 
+  local highlight_ns, hl_group = opts.range_ns or range_ns, opts.hl_group
   opts = {
     nwo = nwo,
     revisionId = revisionId,
@@ -989,7 +990,8 @@ function M.jump_to_node(node, opts)
     stay_in_panel = stay_in_panel,
     panel_winid = panel_winid,
     target_winid = target_winid,
-    range_ns = range_ns,
+    range_ns = highlight_ns,
+    hl_group = hl_group,
   }
 
   local bufnr = vim.fn.bufnr("^" .. bufname .. "$")
