@@ -153,6 +153,8 @@ local function summary_events(entry, cb)
   end)
 end
 
+M.summary_events = summary_events
+
 -- returns FILE, LINE and COLUMN of a "file:line,col-line,col" position
 function M.parse_position(position)
   if type(position) ~= "string" then

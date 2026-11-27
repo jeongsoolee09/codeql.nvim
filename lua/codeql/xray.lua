@@ -8,6 +8,7 @@ local ns = vim.api.nvim_create_namespace "codeql_xray"
 local active_ns = vim.api.nvim_create_namespace "codeql_xray_active"
 local peer_ns = vim.api.nvim_create_namespace "codeql_xray_peer"
 local diff_ns = vim.api.nvim_create_namespace "codeql_xray_diff"
+local cost_ns = vim.api.nvim_create_namespace "codeql_xray_cost"
 
 -- the background colors of the definitions, pastel on light backgrounds
 local palette = {
@@ -31,6 +32,7 @@ local function set_highlights(force)
   vim.api.nvim_set_hl(0, "CodeqlXrayPeer", { default = true, link = "Special" })
   vim.api.nvim_set_hl(0, "CodeqlXrayNew", { default = true, link = "Added" })
   vim.api.nvim_set_hl(0, "CodeqlXrayChanged", { default = true, link = "Changed" })
+  vim.api.nvim_set_hl(0, "CodeqlXrayCost", { default = true, link = "DiagnosticHint" })
 end
 set_highlights()
 local highlights_group = vim.api.nvim_create_augroup("codeql_xray_highlights", {})
@@ -47,6 +49,136 @@ vim.api.nvim_create_autocmd("OptionSet", {
     set_highlights(true)
   end,
 })
+
+-- the relation NAME without the prefixes, hashes and suffixes the DIL and the
+-- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
+local function bare(name)
+  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
+  local depth = 0
+  for i = 1, #name do
+    local c = name:sub(i, i)
+    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
+    if c == "#" and depth == 0 then
+      return name:sub(1, i - 1)
+    end
+  end
+  return name
+end
+
+-- the shape of an RA step, its arity, registers and operators, without the
+-- names the compiled and the evaluated plans call the same relations by
+local function skeleton(line)
+  line = line:gsub("'[^']*'", ""):gsub("`[^`]*`", ""):gsub('"[^"]*"', "")
+  local tokens = {}
+  for token in line:gmatch "[{}%w_#@:./|=]+" do
+    if token:match "^{%d+}$" or token:match "^r%d+$" or token == "|" or token == "=" or token:match "^%u%u+$" then
+      tokens[#tokens + 1] = token
+    end
+  end
+  return table.concat(tokens, " ")
+end
+
+local function is_step(line)
+  return line:match "^%s*{%d+}" ~= nil
+end
+
+-- the relations an RA step reads, by bare name
+local function relations(line)
+  local names = {}
+  local function add(name)
+    names[#names + 1] = bare((name:gsub("^cached_", "")))
+  end
+  line = line:gsub("'[^']*'", ""):gsub('"[^"]*"', ""):gsub("`([^`]*)`", function(name)
+    add(name)
+    return ""
+  end)
+  for token in line:gmatch "[%w_#@:./]+" do
+    if token:find "::" or token:find "#" then
+      add(token)
+    end
+  end
+  table.sort(names)
+  return table.concat(names, " ")
+end
+
+-- the time, rows and tuple counts of each predicate in the EVENTS of the
+-- summary of an evaluator log, by name and by bare name if only one has it.
+-- How it came by its rows without computing them, if it did: "cached", or
+-- "empty" when it was skipped as it reads an empty relation
+function M.costs(events)
+  local costs = { by = {}, bare = {}, total = 0 }
+  for _, event in ipairs(events) do
+    local name = event.predicateName
+    if name then
+      local millis, strategy = event.millis or 0, event.evaluationStrategy
+      costs.total = costs.total + millis
+      local cost = costs.by[name] or { millis = 0, rows = 0, pipelines = {} }
+      costs.by[name] = cost
+      cost.millis = cost.millis + millis
+      cost.rows = cost.rows + (event.resultSize or 0)
+      if strategy == "CACHACA" or strategy == "SENTINEL_EMPTY" then
+        cost.how = cost.how or (strategy == "CACHACA" and "cached" or "empty")
+      else
+        cost.computed = true
+      end
+      -- the tuples of each step, over the iterations of a recursive one;
+      -- the counts skip the return lines, -1 being no count
+      local sums = {}
+      for _, run in ipairs(event.pipelineRuns or {}) do
+        local sum = sums[run.raReference] or {}
+        for i, n in ipairs(run.counts or {}) do
+          if n >= 0 then
+            sum[i] = (sum[i] or 0) + n
+          end
+        end
+        sums[run.raReference] = sum
+      end
+      local refs = vim.tbl_keys(event.ra or {})
+      table.sort(refs)
+      for _, ref in ipairs(refs) do
+        local sum, i, lines, shape = sums[ref] or {}, 0, {}, {}
+        for _, line in ipairs(event.ra[ref]) do
+          local n
+          if not vim.trim(line):match "^return" then
+            i = i + 1
+            n = sum[i]
+          end
+          lines[#lines + 1] = { line = line, count = n }
+          if is_step(line) then
+            shape[#shape + 1] = { skeleton = skeleton(line), relations = relations(line), line = line, count = n }
+          end
+        end
+        table.insert(cost.pipelines, { ref = ref, lines = lines, steps = shape })
+      end
+      -- the evaluator names a cached relation after the cache
+      local b = bare((name:gsub("^cached_", "")))
+      if costs.bare[b] == nil then
+        costs.bare[b] = cost
+      elseif costs.bare[b] ~= cost then
+        costs.bare[b] = false
+      end
+    end
+  end
+  return costs
+end
+
+local function milliseconds(ms)
+  if ms < 1 then
+    return "<1 ms"
+  end
+  return ms >= 1000 and string.format("%.1f s", ms / 1000) or string.format("%d ms", ms)
+end
+
+-- N in at most four characters, to fit the indentation of an RA step
+local function count(n)
+  for _, unit in ipairs { { 1e9, "G" }, { 1e6, "M" }, { 1e3, "k" } } do
+    if n >= unit[1] then
+      local x = n / unit[1]
+      return x < 9.95 and string.format("%.1f%s", x, unit[2]) or string.format("%d%s", math.floor(x + 0.5), unit[2])
+    end
+  end
+  return tostring(n)
+end
 
 -- the tokens of the QL source LINES, without comments, each with its row
 local function tokenize(lines)
@@ -615,6 +747,9 @@ local function set_winbar(state, view)
       end
     end
     local gone = state.gone and state.gone[view.kind] or 0
+    if view.cost then
+      table.insert(parts, string.format("⏱ %s of %s", milliseconds(view.cost), milliseconds(state.costs.total)))
+    end
     counts.gone = gone
     local diffs = {}
     for _, diff in ipairs { "changed", "new", "gone" } do
@@ -831,6 +966,160 @@ local function paint(state)
   end
 end
 
+-- TEXT right-aligned in INDENT columns, a space short of what follows if it
+-- fits, nil if it doesn't
+local function pad(text, indent)
+  local width = vim.api.nvim_strwidth(text)
+  if width > indent then
+    return nil
+  end
+  local gap = width < indent and 1 or 0
+  return string.rep(" ", indent - width - gap) .. text .. string.rep(" ", gap)
+end
+
+-- puts TEXT over the indentation of LINE at ROW, or after it when too narrow
+local function gutter(buf, row, line, text)
+  local padded = pad(text, #line:match "^%s*")
+  if padded then
+    vim.api.nvim_buf_set_extmark(buf, cost_ns, row, 0, {
+      virt_text = { { padded, "CodeqlXrayCost" } },
+      virt_text_pos = "overlay",
+    })
+  else
+    vim.api.nvim_buf_set_extmark(buf, cost_ns, row, 0, { virt_text = { { "  " .. text, "CodeqlXrayCost" } } })
+  end
+end
+
+-- tells the time, rows and tuples of the relations of VIEW the last run of
+-- the query took, showing the plan it evaluated where it isn't the dumped one
+local function decorate(state, view)
+  vim.api.nvim_buf_clear_namespace(view.buf, cost_ns, 0, -1)
+  view.cost = nil
+  local costs = state.costs
+  if not costs or not state.result then
+    return
+  end
+  view.cost = 0
+  local function chunk(text)
+    return { text, "CodeqlXrayCost" }
+  end
+  for _, span in ipairs(view.spans) do
+    local found, millis, rows, computed, how = {}, 0, 0, false, nil
+    for _, name in ipairs(span.block.names) do
+      local cost = costs.by[name] or costs.bare[bare(name)]
+      if cost and not vim.tbl_contains(found, cost) then
+        found[#found + 1] = cost
+        millis, rows = millis + cost.millis, rows + cost.rows
+        computed, how = computed or cost.computed, how or cost.how
+      end
+    end
+    span.cost = #found > 0 and millis or nil
+    if span.def then
+      view.cost = view.cost + millis
+    end
+    if #found > 0 then
+      -- the return line of an RA block, the closing brace of a DIL one: the
+      -- header is too long to see the end of in a column
+      local text
+      if computed then
+        text = string.format("⏱ %s · %s rows", milliseconds(millis), count(rows))
+      elseif how == "cached" then
+        text = string.format("⏱ cached · %s rows", count(rows))
+      else
+        text = "⏱ skipped: an input is empty"
+      end
+      vim.api.nvim_buf_set_extmark(view.buf, cost_ns, span.last, 0, { virt_text = { chunk(text) } })
+    end
+    if #found > 0 and view.kind == "RA" then
+      local pipelines = {}
+      for _, cost in ipairs(found) do
+        vim.list_extend(pipelines, cost.pipelines)
+      end
+      -- the runs of steps up to each return, each told the counts of the
+      -- evaluated pipeline of the same shape
+      local segments, segment = {}, {}
+      for row = span.first, span.last do
+        local line = view.lines[row + 1]
+        if is_step(line) then
+          segment[#segment + 1] = { row = row, skeleton = skeleton(line) }
+        elseif vim.trim(line):match "^return" and #segment > 0 then
+          segments[#segments + 1], segment = segment, {}
+        end
+      end
+      if #segment > 0 then
+        segments[#segments + 1] = segment
+      end
+      local used = {}
+      for _, seg in ipairs(segments) do
+        local match
+        for _, pipeline in ipairs(pipelines) do
+          if not used[pipeline] and #pipeline.steps == #seg then
+            match = pipeline
+            for i, s in ipairs(seg) do
+              if pipeline.steps[i].skeleton ~= s.skeleton then
+                match = nil
+                break
+              end
+            end
+            if match then
+              break
+            end
+          end
+        end
+        if match then
+          used[match] = true
+          for i, s in ipairs(seg) do
+            local evaluated = match.steps[i]
+            if evaluated.count then
+              gutter(view.buf, s.row, view.lines[s.row + 1], count(evaluated.count))
+            end
+            -- the same step on other relations
+            if evaluated.relations ~= relations(view.lines[s.row + 1]) then
+              local indent = #evaluated.line:match "^%s*"
+              vim.api.nvim_buf_set_extmark(view.buf, cost_ns, s.row, 0, {
+                virt_lines = { { chunk(pad("≠", indent) or "≠ "), { evaluated.line:sub(indent + 1), "Comment" } } },
+              })
+            end
+          end
+        end
+      end
+      -- the pipelines the dump has no steps of the shape of
+      local unused = vim.tbl_filter(function(pipeline)
+        return not used[pipeline]
+      end, pipelines)
+      if #unused > 0 then
+        local virt = { { chunk "    evaluated with the statistics of the database:" } }
+        for _, pipeline in ipairs(unused) do
+          if #unused > 1 then
+            table.insert(virt, { chunk("    [" .. pipeline.ref .. "]") })
+          end
+          for _, l in ipairs(pipeline.lines) do
+            if l.line ~= "" then
+              local indent = #l.line:match "^%s*"
+              local text = l.count and count(l.count) or ""
+              local padded = pad(text, indent)
+              if padded then
+                table.insert(virt, { chunk(padded), { l.line:sub(indent + 1), "Comment" } })
+              else
+                table.insert(virt, { { l.line, "Comment" }, chunk("  " .. text) })
+              end
+            end
+          end
+        end
+        vim.api.nvim_buf_set_extmark(view.buf, cost_ns, span.last, 0, { virt_lines = virt })
+      end
+    end
+  end
+  for _, fold in ipairs(view.folds or {}) do
+    fold.cost = 0
+    for _, span in ipairs(view.spans) do
+      if span.first >= fold.first and span.last <= fold.last then
+        fold.cost = fold.cost + (span.cost or 0)
+      end
+    end
+  end
+end
+
 -- draws the code of the definitions of the query in VIEW, then the blocks peeked at
 local function draw(state, view)
   local lines, spans = {}, {}
@@ -932,6 +1221,7 @@ local function draw(state, view)
       end
     end)
   end
+  decorate(state, view)
   set_winbar(state, view)
 end
 
@@ -953,6 +1243,10 @@ function M.foldtext()
               { fold[diff] .. " " .. diff, diff == "new" and "CodeqlXrayNew" or "CodeqlXrayChanged" }
             )
           end
+        end
+        if fold.cost then
+          table.insert(chunks, { "  ·  ", group })
+          table.insert(chunks, { "⏱ " .. milliseconds(fold.cost), "CodeqlXrayCost" })
         end
         table.insert(chunks, { string.format("  ·  %s  ·  zo opens", fold.def.expr), group })
         return chunks
@@ -1009,21 +1303,6 @@ local function remap(state)
 end
 
 -- shows the decoded RESULT of `codeql query compile` with the dumps of the query
--- the relation NAME without the prefixes, hashes and suffixes the DIL and the
--- RA name it differently by, like "M::p/1" for "num#M::p/1#dom#1234"
-local function bare(name)
-  name = name:gsub("^#", ""):gsub("^[%l_]+#", "")
-  local depth = 0
-  for i = 1, #name do
-    local c = name:sub(i, i)
-    depth = depth + (c == "<" and 1 or c == ">" and -1 or 0)
-    if c == "#" and depth == 0 then
-      return name:sub(1, i - 1)
-    end
-  end
-  return name
-end
-
 -- the code of BLOCK of LINES without the hashes, which change with any edit
 local function body(lines, block)
   local text = table.concat(lines, "\n", block.first, block.last)
@@ -1406,6 +1685,11 @@ local function set_keymaps(state, view)
     jump_block(v, -1)
   end, "previous block")
   map("r", compile, "recompile the query")
+  map("p", function(s)
+    vim.api.nvim_buf_call(s.src, function()
+      require("codeql").run_query()
+    end)
+  end, "run the query, telling where its time goes")
   map("q", function(s)
     M.close(s.src)
   end, "close the x-ray")
@@ -1514,6 +1798,23 @@ end
 
 -- the state of a new x-ray of the query in buffer SRC, without compiling
 -- it, with a view of each of KINDS, DIL and RA by default
+-- shows where the time of a run of the query, a history ENTRY, went
+local function load_costs(state, entry)
+  if entry.query ~= state.path or entry.quick_eval or not entry.log_path then
+    return
+  end
+  require("codeql.performance").summary_events(entry, function(events)
+    if xrays[state.src] ~= state then
+      return
+    end
+    state.costs = M.costs(events)
+    for _, view in ipairs(state.views) do
+      decorate(state, view)
+      set_winbar(state, view)
+    end
+  end)
+end
+
 function M.attach(src, kinds)
   local path = vim.api.nvim_buf_get_name(src)
   local state = {
@@ -1563,6 +1864,20 @@ function M.attach(src, kinds)
       compile(state)
     end,
   })
+  vim.api.nvim_create_autocmd("User", {
+    group = state.group,
+    pattern = "CodeqlQueryRun",
+    callback = function(event)
+      load_costs(state, event.data)
+    end,
+  })
+  local runs = require("codeql.history").entries()
+  for i = #runs, 1, -1 do
+    if runs[i].query == path and not runs[i].quick_eval then
+      load_costs(state, runs[i])
+      break
+    end
+  end
   vim.api.nvim_create_autocmd("BufWipeout", {
     group = state.group,
     buffer = src,

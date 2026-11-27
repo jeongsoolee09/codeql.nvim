@@ -117,6 +117,10 @@ function M.start_server()
     "5",
     "-v",
     "--log-to-stderr",
+    -- without a server-wide structured log, per-query logs carry no tuple counts
+    "--evaluator-log",
+    vim.fn.tempname() .. ".server-evaluator-log.json",
+    "--evaluator-log-minify",
     --"--additional-packs", "/Users/pwntester/src/github.com/github/securitylab-codeql",
   }
   local conf = config.values

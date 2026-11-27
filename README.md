@@ -318,6 +318,8 @@ While an AST graph is shown, moving the cursor in its source file selects the in
 
 `QL query xray` compiles the query with `codeql query compile --dump-dil --dump-ra` and shows beside it, like [Compiler Explorer](https://godbolt.org), the optimized DIL and RA of the predicates, classes and select clause of the query, without the ones of the libraries, in three columns: the query, its DIL and its RA. With `xray.layout = "single"`, one column shows either dump. Each definition and its code have the same background color, `CodeqlXray1` to `CodeqlXray6`. Moving the cursor over any of them highlights the definition and its code in all of them with `CodeqlXrayActive`, scrolling the others into view. In a dump, a bar in the sign column, `CodeqlXrayPeer`, marks the block of the relation at the cursor, and the block of the same relation in the other dump, which scrolls to it as the cursor goes from block to block, opening its fold. A definition the compiler inlined, or dropped for being unused, is marked at the end of its line with the dumps it has no code in, like `no DIL or RA: unused`, and the definitions of the query using it that it went into, like `no DIL or RA: inlined into select`. The cursor on an inlined class also highlights the types of the variables the DIL still names it in, like `/* Query::Class */`. The many relations of a module the query instantiates, like `module Flow = TaintTracking::Global<Config>;`, belong to its alias, and fold into one line per alias, like `▸ Flow  ·  1197 blocks  ·  TaintTracking::Global<Config>`, which `zo` opens. The cursor on such an alias also highlights the DIL types naming the module it instantiates in the other code, like the variables of the select clause. Writing the query compiles it again. Then the blocks whose code changed since the last compile, hashes aside, are marked `~ changed` (`CodeqlXrayChanged`), the ones of relations it didn't have `+ new` (`CodeqlXrayNew`), with their counts and the ones gone in the bar and on the folds, and `]c` and `[c` go to them.
 
+Running the query, with `p` in the x-ray or `QL query run`, tells what its last run cost, from the summary of its evaluator log (`evaluator_log = true`): the time and rows of each relation at the end of its block (`CodeqlXrayCost`), like `⏱ 12 ms · 2.8k rows`, or `⏱ cached · 14 rows`, or `⏱ skipped: an input is empty`, their sums on the folds, and the time of the relations of the query out of the whole run in the bar, like `⏱ 377 ms of 2.9 s`. The tuple count of each step of the RA is written over its indentation. `codeql query compile` plans without the statistics of the database, so the plan evaluated can differ from the one dumped: a step reading other relations is followed by the evaluated one, marked `≠`, and a block evaluated in a plan of another shape is followed by that plan, with its counts.
+
 In the x-ray:
 
 - `<Tab>`: go to the other column at the code of the same relation, or else of the same definition, or toggle DIL and RA in the single layout
@@ -325,6 +327,8 @@ In the x-ray:
 - `gd`: go to the block of the relation at the cursor, showing a relation of the libraries below the others, which `<Tab>` then shows in the other column too
 - `]]`, `[[`: go to the next or previous block, a closed fold counting as one
 - `r`: compile the query again
+- `p`: run the query, telling what each relation cost
+- `]c`, `[c`: go to the next or previous block changed since the last compile
 - `q`: close
 
 ## Language Server Protocol
