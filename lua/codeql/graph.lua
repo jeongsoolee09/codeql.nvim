@@ -36,11 +36,20 @@ local pulse_ns = vim.api.nvim_create_namespace "codeql_graph_pulse"
 -- state of the graph buffers, by buffer number
 local graphs = {}
 
-vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, reverse = true })
-vim.api.nvim_set_hl(0, "CodeqlGraphSelectedLabel", { default = true, bold = true })
-vim.api.nvim_set_hl(0, "CodeqlGraphButton", { default = true, link = "Underlined" })
-vim.api.nvim_set_hl(0, "CodeqlFollowSource", { default = true, link = "Visual" })
-vim.api.nvim_set_hl(0, "CodeqlPulse", { default = true, link = "IncSearch" })
+local function set_highlights()
+  -- the selected node stands out in bright red
+  vim.api.nvim_set_hl(0, "CodeqlGraphSelected", { default = true, fg = "#ff4040", ctermfg = 203, bold = true })
+  vim.api.nvim_set_hl(0, "CodeqlGraphSelectedLabel", { default = true, link = "CodeqlGraphSelected" })
+  vim.api.nvim_set_hl(0, "CodeqlGraphButton", { default = true, link = "Underlined" })
+  vim.api.nvim_set_hl(0, "CodeqlFollowSource", { default = true, link = "Visual" })
+  vim.api.nvim_set_hl(0, "CodeqlPulse", { default = true, link = "IncSearch" })
+end
+set_highlights()
+-- colorschemes clear the highlights they don't define
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = vim.api.nvim_create_augroup("codeql_graph_highlights", {}),
+  callback = set_highlights,
+})
 
 -- reads the dot string starting at index I of S, after its opening quote,
 -- returns it unescaped and the index of its closing quote
@@ -569,18 +578,25 @@ end
 -- below the other, and the children of a node at its right, the first one on
 -- its row and the others below, joined to it by lines.  Also returns the
 -- place of each node, its 1-based row and the 0-based byte range of its label.
+-- Columns are screen cells, so labels with wide characters stay aligned.
 function M.tree_layout(successors, roots, texts)
   local cells, places = {}, {}
+  -- writes TEXT from the screen cell COLUMN of ROW, and returns its width:
+  -- the cells a wide character covers after the first one are empty
   local function put(row, column, text)
     cells[row] = cells[row] or {}
-    for k, char in ipairs(vim.fn.split(text, "\\zs")) do
-      cells[row][column + k - 1] = char
+    local width = 0
+    for _, char in ipairs(vim.fn.split(text, "\\zs")) do
+      cells[row][column + width] = char
+      for k = 1, vim.fn.strdisplaywidth(char) - 1 do
+        cells[row][column + width + k] = ""
+      end
+      width = width + math.max(1, vim.fn.strdisplaywidth(char))
     end
+    return width
   end
   local function place(id, row, column)
-    local text = texts[id]
-    put(row, column, text)
-    places[id] = { row = row, column = column, width = vim.fn.strchars(text) }
+    places[id] = { row = row, column = column, width = put(row, column, texts[id]) }
     local stop, children, bottom = column + places[id].width, successors[id], row
     for i, child in ipairs(children) do
       local child_row = i == 1 and row or bottom + 1
@@ -724,10 +740,15 @@ local function windows(bufnr)
   return vim.fn.win_findbuf(bufnr)
 end
 
-local help = {
-  down = "  j/k successor/predecessor   l/h beside   J/K root   t turn   <CR> visit   g<CR> pick   f format   q quit",
-  right = "  l/h child/parent   j/k sibling   J/K root   t turn   <CR> visit   g<CR> pick   f format   q quit",
-}
+-- the ways text diagrams are drawn, by direction, see `layouts.down` and
+-- `layouts.right` below.  Each one `draw`s the graph of a state, filling in
+-- where its nodes are (`state.cells`, `.labels`, `.spans` and `.height`),
+-- finds the node `nearest` a position of a line without a label there, the
+-- one `beside` the selected node, and tells whether its nodes have a lane
+-- `marker`, the `keys` it moves with differently, its `help`, and whether
+-- it `folds` subtrees.
+local layouts = {}
+local render
 
 -- writes the description of the selected node below the diagram
 local function render_details(state)
@@ -765,7 +786,7 @@ local function render_details(state)
     return edge_label(state, id, other)
   end)
   table.insert(lines, "")
-  table.insert(lines, help[state.direction])
+  table.insert(lines, layouts[state.direction].help)
   table.insert(marks, { #lines - 1, 0, #lines[#lines], "Comment" })
   set_lines(state.bufnr, start, -1, lines)
   vim.api.nvim_buf_clear_namespace(state.bufnr, details_ns, 0, -1)
@@ -916,17 +937,12 @@ local function node_at(state, line, column)
       return span.id
     end
   end
-  if state.direction == "right" then
-    -- the nearest label
-    local best, distance = nil, math.huge
-    for _, span in ipairs(spans) do
-      local d = math.min(math.abs(column - span.from), math.abs(column - span.to + 1))
-      if d < distance then
-        best, distance = span.id, d
-      end
-    end
-    return best
-  end
+  return layouts[state.direction].nearest(state, line, column, spans)
+end
+
+-- returns the node of the lane nearest the byte COLUMN of a LINE, both
+-- 0-based, of a diagram drawn top down
+local function nearest_lane(state, line, column)
   local row = state.graph.rows[line + 1]
   local lane, best = (column - 2) / 2 + 1, nil
   for _, node in ipairs(row.nodes) do
@@ -937,10 +953,37 @@ local function node_at(state, line, column)
   return best.id
 end
 
+-- returns the node of the label of SPANS, those of a line, nearest its byte
+-- COLUMN, for diagrams without lanes
+local function nearest_label(_, _, column, spans)
+  local best, distance = nil, math.huge
+  for _, span in ipairs(spans) do
+    local d = math.min(math.abs(column - span.from), math.abs(column - span.to + 1))
+    if d < distance then
+      best, distance = span.id, d
+    end
+  end
+  return best
+end
+
+-- unfolds the subtrees node ID is in, see `actions.fold`
+local function reveal(state, id)
+  local parent_id = state.graph.predecessors[id][1]
+  while parent_id do
+    state.folded[parent_id] = nil
+    parent_id = state.graph.predecessors[parent_id][1]
+  end
+end
+
 -- selects node ID of the diagram of STATE, reached after the nodes of TRAIL,
 -- most recent first
 local function select(state, id, trail)
   state.selected, state.trail = id, trail or {}
+  if not state.cells[id] then
+    -- inside a folded subtree
+    reveal(state, id)
+    return render(state)
+  end
   local cell = state.cells[id]
   local row, column = cell.row, cell.column
   for _, key in ipairs { "mark", "label_mark" } do
@@ -949,8 +992,7 @@ local function select(state, id, trail)
     end
   end
   state.mark, state.label_mark = nil, nil
-  -- trees drawn from left to right have no lanes, only their labels
-  if state.direction == "down" then
+  if layouts[state.direction].marker then
     state.mark = vim.api.nvim_buf_set_extmark(state.bufnr, ns, row - 1, column, {
       virt_text = { { "x", "CodeqlGraphSelected" } },
       virt_text_pos = "overlay",
@@ -1036,11 +1078,23 @@ end
 
 -- draws the forest of STATE from left to right, see `M.tree_layout`
 local function render_tree(state)
-  local texts = {}
+  local successors, texts = {}, {}
+  local function descendants(id)
+    local count = 0
+    for _, child in ipairs(state.graph.successors[id]) do
+      count = count + 1 + descendants(child)
+    end
+    return count
+  end
   for id = 1, #state.graph.labels do
     texts[id] = state.compact and M.short_label(label(state, id)) or label(state, id, 40)
+    successors[id] = state.graph.successors[id]
+    if state.folded[id] then
+      texts[id] = string.format("%s +%d", texts[id], descendants(id))
+      successors[id] = {}
+    end
   end
-  local lines, places = M.tree_layout(state.graph.successors, state.graph.tree_roots, texts)
+  local lines, places = M.tree_layout(successors, state.graph.tree_roots, texts)
   state.spans, state.labels, state.cells, state.height = {}, {}, {}, #lines
   for id, place in pairs(places) do
     state.labels[id] = { from = place.from, to = place.to }
@@ -1112,7 +1166,7 @@ local function render_image(state)
 end
 
 -- draws the graph of STATE in its format
-local function render(state)
+function render(state)
   unfollow(state)
   vim.api.nvim_buf_clear_namespace(state.bufnr, ns, 0, -1)
   vim.api.nvim_buf_clear_namespace(state.bufnr, details_ns, 0, -1)
@@ -1121,10 +1175,8 @@ local function render(state)
   if state.format == "text" and not state.graph then
     state.format = "dot"
     render_dot(state, "This graph can't be drawn as text, showing the dot file instead.")
-  elseif state.format == "text" and state.direction == "right" then
-    render_tree(state)
   elseif state.format == "text" then
-    render_text(state)
+    layouts[state.direction].draw(state)
   elseif state.format == "dot" then
     render_dot(state)
   else
@@ -1181,25 +1233,10 @@ function actions.previous(state)
   select(state, id, id == state.trail[1] and vim.list_slice(state.trail, 2) or {})
 end
 
--- selects the node DELTA nodes away on the row of the selected node:
--- branches run side by side, so these are the nodes of the other branches
--- at the same depth
-local function switch(state, delta)
-  if state.direction == "right" then
-    -- the siblings of trees drawn from left to right are one below the other
-    local parent_id = state.graph.predecessors[state.selected][1]
-    local siblings = parent_id and state.graph.successors[parent_id] or state.graph.tree_roots
-    local next
-    for i, sibling in ipairs(siblings) do
-      if sibling == state.selected then
-        next = siblings[i + delta]
-      end
-    end
-    if not next then
-      return warn "No other sibling in that direction"
-    end
-    return select(state, next, parent_id and parent_id == state.trail[1] and state.trail or {})
-  end
+-- returns the node DELTA nodes away on the row of the selected node, and the
+-- trail to select it with: branches run side by side, so these are the
+-- nodes of the other branches at the same depth
+local function beside_on_row(state, delta)
   local nodes = state.graph.rows[state.graph.places[state.selected].row].nodes
   local next
   for i, node in ipairs(nodes) do
@@ -1208,11 +1245,36 @@ local function switch(state, delta)
     end
   end
   if not next then
-    return warn "No other node in that direction"
+    return nil, "No other node in that direction"
   end
   -- going back still leads to a branch node they share
   local shared = vim.tbl_contains(state.graph.predecessors[next.id], state.trail[1])
-  select(state, next.id, shared and state.trail or {})
+  return next.id, shared and state.trail or {}
+end
+
+-- returns the sibling DELTA siblings away from the selected node of a tree,
+-- and the trail going back to their parent
+local function beside_sibling(state, delta)
+  local parent_id = state.graph.predecessors[state.selected][1]
+  local siblings = parent_id and state.graph.successors[parent_id] or state.graph.tree_roots
+  local next
+  for i, sibling in ipairs(siblings) do
+    if sibling == state.selected then
+      next = siblings[i + delta]
+    end
+  end
+  if not next then
+    return nil, "No other sibling in that direction"
+  end
+  return next, parent_id and parent_id == state.trail[1] and state.trail or {}
+end
+
+local function switch(state, delta)
+  local id, trail = layouts[state.direction].beside(state, delta)
+  if not id then
+    return warn(trail)
+  end
+  select(state, id, trail)
 end
 
 -- selects the root DELTA roots away from the selected node: the nodes no
@@ -1228,13 +1290,18 @@ local function root(state, delta)
   end
   local here = places[state.selected]
   local candidates = {}
-  for _, id in ipairs(state.direction == "right" and state.graph.tree_roots or state.graph.roots) do
-    if delta > 0 and before(here, places[id]) then
+  for _, id in ipairs(state.graph.roots) do
+    if delta > 0 and before(here, places[id]) or delta < 0 and before(places[id], here) then
       table.insert(candidates, id)
-    elseif delta < 0 and before(places[id], here) then
-      table.insert(candidates, 1, id)
     end
   end
+  -- nearest first
+  table.sort(candidates, function(a, b)
+    if delta > 0 then
+      return before(places[a], places[b])
+    end
+    return before(places[b], places[a])
+  end)
   local next = candidates[math.abs(delta)]
   if not next then
     return warn "No other root in that direction"
@@ -1258,6 +1325,56 @@ function actions.turn(state)
     return warn "Only trees can be drawn from left to right"
   end
   state.direction = state.direction == "right" and "down" or "right"
+  render(state)
+end
+
+-- trees drawn from left to right go to children with the keys going down
+-- graphs, and to siblings with the keys going beside
+local transposed = { next = "forward", previous = "backward", forward = "next", backward = "previous" }
+
+layouts.down = {
+  draw = render_text,
+  nearest = nearest_lane,
+  beside = beside_on_row,
+  marker = true,
+  keys = {},
+  help = "  j/k successor/predecessor   l/h beside   J/K root   t turn   <CR> visit   g<CR> pick   f format   q quit",
+}
+
+layouts.right = {
+  draw = render_tree,
+  nearest = nearest_label,
+  beside = beside_sibling,
+  marker = false,
+  keys = transposed,
+  folds = true,
+  help = "  l/h child/parent   j/k sibling   J/K root   za/zc/zo/zR/zM fold   t turn   <CR> visit   f format   q quit",
+}
+
+-- folds or unfolds subtrees of a tree drawn from left to right, as HOW says:
+-- "close", "open" or "toggle" the one of the selected node, or "close_all" or
+-- "open_all".  A folded node shows how many nodes it hides, and selecting a
+-- node it hides unfolds it, so the selected node stays in sight.
+function actions.fold(state, how)
+  if state.format ~= "text" or not layouts[state.direction].folds then
+    return warn "Only trees drawn from left to right fold"
+  end
+  local id = state.selected
+  if how == "open_all" then
+    state.folded = {}
+  elseif how == "close_all" then
+    for other = 1, #state.graph.labels do
+      if #state.graph.successors[other] > 0 then
+        state.folded[other] = true
+      end
+    end
+  elseif #state.graph.successors[id] == 0 then
+    return warn "This node has no children to fold"
+  elseif how == "toggle" then
+    state.folded[id] = not state.folded[id] or nil
+  else
+    state.folded[id] = how == "close" or nil
+  end
   render(state)
 end
 
@@ -1390,10 +1507,6 @@ local motions = {
   previous_root = { "K", "<M-p>" },
 }
 
--- trees drawn from left to right go to children with the keys going down
--- graphs, and to siblings with the keys going beside
-local transposed = { next = "forward", previous = "backward", forward = "next", backward = "previous" }
-
 local function set_keymaps(bufnr)
   local function map(lhs, fn, desc, opts)
     vim.keymap.set("n", lhs, fn, vim.tbl_extend("force", { buffer = bufnr, nowait = true, desc = desc }, opts or {}))
@@ -1403,7 +1516,7 @@ local function set_keymaps(bufnr)
       map(key, function()
         local state = graphs[bufnr]
         if state and (state.format == "text" or action:find "root") then
-          local name = state.direction == "right" and transposed[action] or action
+          local name = layouts[state.direction].keys[action] or action
           return string.format("<Cmd>lua require('codeql.graph').act('%s')<CR>", name)
         end
         return key
@@ -1426,6 +1539,14 @@ local function set_keymaps(bufnr)
   map("t", function()
     M.act "turn"
   end, "graph: turn the diagram")
+  for lhs, how in pairs { za = "toggle", zc = "close", zo = "open", zR = "open_all", zM = "close_all" } do
+    map(lhs, function()
+      local state = current()
+      if state then
+        actions.fold(state, how)
+      end
+    end, "graph: fold " .. (how:gsub("_", " ")))
+  end
   map("f", function()
     M.act "cycle_format"
   end, "graph: cycle format")
@@ -1518,6 +1639,7 @@ function M.open(dot_path, nodes, opts)
     trail = {},
     compact = opts.compact,
     direction = "down",
+    folded = {},
   }
   if opts.direction == "right" and state.graph and state.graph.tree_roots then
     state.direction = "right"
