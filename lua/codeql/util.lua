@@ -391,6 +391,9 @@ function M.bqrs_info(opts, cb)
         end
       end
       M.err_message(string.format("ERROR: Could not get BQRS info for %s.", opts.query_path))
+      if opts.on_done then
+        opts.on_done(false)
+      end
     end)
   )
 end
@@ -749,11 +752,13 @@ function M.set_source_buffer_options(bufnr)
     vim.cmd [[nmap <buffer>gr <Plug>(CodeQLFindReferences)]]
   end)
 
-  -- load definitions and references
-  local bufname = vim.api.nvim_buf_get_name(bufnr)
-  local fname = vim.split(bufname, "://")[2]
-  require("codeql").run_templated_query("localDefinitions", fname)
-  require("codeql").run_templated_query("localReferences", fname)
+  -- definitions and references are resolved when first looked up, see
+  -- `codeql.defs.ensure`, or else right away
+  if (config.values.xref or {}).resolve_on_visit then
+    local fname = vim.split(vim.api.nvim_buf_get_name(bufnr), "://")[2]
+    require("codeql.defs").resolve("definitions", fname)
+    require("codeql.defs").resolve("references", fname)
+  end
   require("codeql.diagnostics").apply(bufnr)
 end
 

@@ -17,8 +17,9 @@ function M.process_results(opts, info)
   local bufnr = opts.bufnr
   local ram_opts = config.ram_opts
   local resultsPath = vim.fn.tempname()
+  local on_done = opts.on_done or function() end
   if not info or info == vim.NIL or not info["result-sets"] then
-    return
+    return on_done(false)
   end
 
   local query_kinds = info["compatible-query-kinds"]
@@ -87,6 +88,7 @@ function M.process_results(opts, info)
 
   local message = xref and util.debug or util.message
   if count == 0 then
+    on_done(true)
     message(string.format("No results for %s", queryPath))
     if not templated then
       panel.render()
@@ -116,7 +118,7 @@ function M.process_results(opts, info)
       vim.schedule_wrap(function(_)
         if not util.is_file(resultsPath) then
           util.err_message("Error: Failed to decode results for " .. queryPath)
-          return
+          return on_done(false)
         end
         if vim.endswith(string.lower(queryPath), "/localdefinitions.ql") then
           require("codeql.defs").process_defs(resultsPath)
@@ -125,6 +127,7 @@ function M.process_results(opts, info)
         elseif vim.endswith(string.lower(queryPath), "/printast.ql") then
           require("codeql.ast").build_ast(resultsPath, bufnr)
         end
+        on_done(true)
       end)
     )
     return

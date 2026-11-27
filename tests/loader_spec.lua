@@ -80,6 +80,28 @@ describe("query results", function()
     assert.same({}, messages)
   end)
 
+  it("tell templated queries whether they resolved anything", function()
+    local done = {}
+    local function on_done(ok)
+      table.insert(done, ok)
+    end
+    local opts = { bqrs_path = "results.bqrs", query_path = "/queries/localDefinitions.ql", on_done = on_done }
+    loader.process_results(opts, { ["result-sets"] = { { name = "#select", rows = 0 } } })
+    loader.process_results(opts, vim.NIL)
+    local cli = require "codeql.cliserver"
+    local run_async = cli.runAsync
+    cli.runAsync = function(_, callback)
+      callback ""
+    end
+    loader.process_results(opts, { ["result-sets"] = { { name = "#select", rows = 1 } } })
+    cli.runAsync = run_async
+    vim.wait(100, function()
+      return #done == 3
+    end)
+    -- results that can't be decoded aren't resolved
+    assert.same({ true, false, false }, done)
+  end)
+
   it("leave the panel alone when there's no AST to print", function()
     no_results "printAst.ql"
     assert.same({}, rendered)

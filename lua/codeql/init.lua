@@ -380,13 +380,16 @@ local function bundled_query_packs(qlpack)
   end
 end
 
-function M.run_templated_query(query_name, fname)
+-- runs the templated query QUERY_NAME, like printAst, for the source archive
+-- file FNAME.  ON_DONE, if any, is called with whether its results were
+-- processed.  Returns whether the query was started.
+function M.run_templated_query(query_name, fname, on_done)
   local bufnr = vim.api.nvim_get_current_buf()
   local dbPath = config.database.path
   local ft = vim.fn.fnamemodify(fname, ":e")
   if not templated_queries[ft] then
     util.err_message(string.format("%s does not support %s file type", query_name, ft))
-    return
+    return false
   end
   local qlpack = templated_queries[ft].qlpack
   local path_modifier = templated_queries[ft].path or ""
@@ -420,7 +423,7 @@ function M.run_templated_query(query_name, fname)
       util.err_message(
         string.format("%s does not support %s files: %s has no %s query", query_name, ft, qlpack, query_name)
       )
-      return
+      return false
     end
     local packs = bundled_query_packs(qlpack)
     if not packs and qlpacks and qlpacks[qlpack] then
@@ -430,14 +433,14 @@ function M.run_templated_query(query_name, fname)
       util.err_message(
         string.format("Cannot find %s for the %s query: open a query of a pack depending on it", qlpack, query_name)
       )
-      return
+      return false
     end
     additional_packs = packs
   end
   local libPaths = additional_packs and {} or util.resolve_library_path(queryPath)
   if not libPaths then
     vim.notify("Cannot resolve QL library paths for: " .. query_name, 2)
-    return
+    return false
   end
   local opts = {
     additional_packs = additional_packs,
@@ -453,8 +456,9 @@ function M.run_templated_query(query_name, fname)
       selectedSourceLine = tostring(position[1]),
       selectedSourceColumn = tostring(position[2] + 1),
     },
+    on_done = on_done,
   }
-  require("codeql.queryserver").run_query(opts)
+  return require("codeql.queryserver").run_query(opts)
 end
 
 function M.get_permalink()

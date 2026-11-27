@@ -201,8 +201,9 @@ function M.run_query(opts)
   local dbPath = config.database.path
   if not dbPath then
     --util.err_message "Cannot find dataset folder. Did you `:QL db set`?"
-    return
+    return false
   end
+  local on_done = opts.on_done or function() end
 
   if not M.client then
     M.client = M.start_server()
@@ -255,7 +256,10 @@ function M.run_query(opts)
     if not resp then
       -- we may have got an RPC error, so print it
       -- this is possible if the language server crashed, etc
-      return
+      return on_done(false)
+    end
+    if resp["resultType"] ~= 0 or not util.is_file(bqrsPath) then
+      on_done(false)
     end
     if resp["resultType"] == 0 then
       if util.is_file(bqrsPath) then
@@ -271,6 +275,7 @@ function M.run_query(opts)
           log_path = logPath and util.is_file(logPath) and logPath or nil,
           quick_eval = opts.quick_eval,
           count_only = opts.count_only,
+          on_done = opts.on_done,
         }, loader.process_results)
       end
     elseif resp["resultType"] == 1 then
@@ -293,7 +298,9 @@ function M.run_query(opts)
   -- run query
   --util.message(string.format("Running query %s", queryPath))
 
-  _, last_rpc_msg_id = M.client.request("evaluation/runQuery", runQuery_params, runQuery_callback)
+  local sent
+  sent, last_rpc_msg_id = M.client.request("evaluation/runQuery", runQuery_params, runQuery_callback)
+  return sent ~= false
 end
 
 function M.register_database(database, cb)
