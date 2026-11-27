@@ -68,6 +68,18 @@ local function panel_alerts()
   return bufnr, panel.get_issues(bufnr)
 end
 
+-- echoes TEXT, cut short to fit the command line rather than wait for a key
+local function echo(text)
+  local space = vim.v.echospace
+  local shown = text
+  local chars = math.min(vim.fn.strchars(text), space)
+  while vim.fn.strdisplaywidth(shown) > space and chars > 0 do
+    chars = chars - 1
+    shown = vim.fn.strcharpart(text, 0, chars) .. "…"
+  end
+  vim.api.nvim_echo({ { shown } }, false, {})
+end
+
 local function visit(bufnr, alerts, index, location)
   local panel = require "codeql.panel"
   local issue = alerts[index]
@@ -79,11 +91,7 @@ local function visit(bufnr, alerts, index, location)
   if node then
     panel.jump_to_node(node, { target_winid = panel.get_main_window() })
   end
-  vim.api.nvim_echo({
-    {
-      string.format("Alert %d/%d, location %d/%d: %s", index, #alerts, node and location or 0, #locations, text),
-    },
-  }, false, {})
+  echo(string.format("Alert %d/%d, location %d/%d: %s", index, #alerts, node and location or 0, #locations, text))
 end
 
 local function current_index(bufnr, alerts)
