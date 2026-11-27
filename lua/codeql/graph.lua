@@ -1586,6 +1586,8 @@ local function graph_buffer(dot_path)
   vim.bo[bufnr].bufhidden = "wipe"
   vim.bo[bufnr].modifiable = false
   vim.bo[bufnr].filetype = "codeql_graph"
+  -- every label is bracketed, so matching them only outshines the selection
+  vim.bo[bufnr].matchpairs = ""
   set_keymaps(bufnr)
   local group = vim.api.nvim_create_augroup("codeql_graph_" .. bufnr, {})
   vim.api.nvim_create_autocmd("CursorMoved", {
