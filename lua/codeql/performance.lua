@@ -166,7 +166,7 @@ end
 
 local function pad(text, width, right)
   text = tostring(text)
-  local fill = string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(text)))
+  local fill = string.rep(" ", math.max(0, width - vim.api.nvim_strwidth(text)))
   return right and (fill .. text) or (text .. fill)
 end
 

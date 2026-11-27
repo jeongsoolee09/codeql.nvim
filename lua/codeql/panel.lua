@@ -217,15 +217,15 @@ local function print_tree_node(bufnr, node, indent_level)
 end
 
 local function left_align(text, size)
-  return text .. string.rep(" ", size - vim.fn.strdisplaywidth(text))
+  return text .. string.rep(" ", size - vim.api.nvim_strwidth(text))
 end
 
 local function right_align(text, size)
-  return string.rep(" ", size - vim.fn.strdisplaywidth(text)) .. text
+  return string.rep(" ", size - vim.api.nvim_strwidth(text)) .. text
 end
 
 local function center_align(text, size)
-  local pad = size - vim.fn.strdisplaywidth(text)
+  local pad = size - vim.api.nvim_strwidth(text)
   local left_pad = math.floor(pad / 2)
   local right_pad = pad - left_pad
   return string.rep(" ", left_pad) .. text .. string.rep(" ", right_pad)
@@ -398,13 +398,13 @@ local function print_table(bufnr, results)
     for i, column in ipairs(path) do
       -- we need to take into account the length of the label and the location
       -- the cell length is the max of the label and the location
-      max_lengths[i] = math.max(vim.fn.strdisplaywidth(flatten_label(column.label)), max_lengths[i] or -1)
-      max_lengths[i] = math.max(vim.fn.strdisplaywidth(get_node_location(column)), max_lengths[i] or -1)
+      max_lengths[i] = math.max(vim.api.nvim_strwidth(flatten_label(column.label)), max_lengths[i] or -1)
+      max_lengths[i] = math.max(vim.api.nvim_strwidth(get_node_location(column)), max_lengths[i] or -1)
     end
   end
   if results.columns and #results.columns > 0 then
     for i, column in ipairs(results.columns) do
-      max_lengths[i] = math.max(vim.fn.strdisplaywidth(column), max_lengths[i] or -1)
+      max_lengths[i] = math.max(vim.api.nvim_strwidth(column), max_lengths[i] or -1)
     end
   end
 

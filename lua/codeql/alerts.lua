@@ -73,7 +73,7 @@ local function echo(text)
   local space = vim.v.echospace
   local shown = text
   local chars = math.min(vim.fn.strchars(text), space)
-  while vim.fn.strdisplaywidth(shown) > space and chars > 0 do
+  while vim.api.nvim_strwidth(shown) > space and chars > 0 do
     chars = chars - 1
     shown = vim.fn.strcharpart(text, 0, chars) .. "…"
   end
