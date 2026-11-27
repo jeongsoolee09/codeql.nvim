@@ -105,7 +105,7 @@ function M.start_server()
     return M.client
   end
 
-  util.message "Starting CodeQL Query Server"
+  util.debug "Starting CodeQL Query Server"
   local cmd = {
     "codeql",
     "execute",
@@ -320,13 +320,13 @@ function M.register_database(database, cb)
     util.err_message "Cannot find dbscheme file"
     return
   else
-    util.message(string.format("Using dbscheme file %s", dbschemePath))
+    util.debug(string.format("Using dbscheme file %s", dbschemePath))
   end
   local resp = util.database_upgrades(dbschemePath)
   if resp ~= vim.NIL and #resp.scripts > 0 then
     util.database_upgrade(config.database.path)
   end
-  util.message(string.format("Registering database %s", config.database.path))
+  util.debug(string.format("Registering database %s", config.database.path))
   local params = {
     body = {
       databases = {
