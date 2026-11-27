@@ -12,7 +12,8 @@ local dependencies = {
   { name = "nui", lib = "nui.popup" },
   { lib = "telescope" },
   { lib = "nvim-web-devicons" },
-  { name = "nvim-window-picker", lib = "window-picker" },
+  -- picks the window to show locations in, else the previous one is used
+  { name = "nvim-window-picker", lib = "window-picker", optional = true },
 }
 
 local binaries = {
