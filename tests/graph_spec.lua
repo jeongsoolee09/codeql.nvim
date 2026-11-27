@@ -344,6 +344,86 @@ describe("AST graphs", function()
   end)
 end)
 
+-- the paths of a path-problem result, as made by `codeql.sarif`: located
+-- steps with exclusive end columns, each path ending with the message
+local function path_step(label, file, line, mark)
+  return {
+    label = label,
+    mark = mark or "→",
+    filename = file,
+    line = line,
+    visitable = true,
+    url = { uri = "file:%SRCROOT%/" .. file, startLine = line, startColumn = 1, endLine = line, endColumn = 5 },
+  }
+end
+
+local function result_paths()
+  local source = path_step("req.body", "a.js", 1, "⭃")
+  local a, b = path_step("x", "a.js", 2), path_step("y", "a.js", 3)
+  b.url.startColumn, b.url.endColumn = nil, nil
+  local sink = path_step('query("q")\n  + x', "b.js", 9, "⦿")
+  local unlocated = {
+    label = "lib",
+    mark = "→",
+    filename = "lib",
+    line = -1,
+    visitable = false,
+    url = { uri = "lib", startLine = -1, endLine = -1, startColumn = -1, endColumn = -1 },
+  }
+  local message = { label = "Tainted", mark = "≔", visitable = false }
+  local copy = vim.deepcopy
+  return {
+    { source, a, sink, message },
+    -- the same step twice in a row is no loop
+    { copy(source), b, copy(b), unlocated, copy(sink), copy(message) },
+    -- steps without a location are apart
+    { copy(source), copy(unlocated), copy(sink), copy(message) },
+    { copy(source), copy(a), copy(sink), copy(message) },
+  }
+end
+
+describe("path graphs", function()
+  it("merge the steps of the paths of a result at the same location", function()
+    local paths = result_paths()
+    local text, nodes = graph.paths_graph(paths)
+    assert.equals(
+      table.concat({
+        "digraph {",
+        '  0["label"="req.body"; ];',
+        '  1["label"="x"; ];',
+        '  2["label"="query(\\"q\\") + x"; ];',
+        '  3["label"="y"; ];',
+        '  4["label"="lib"; ];',
+        '  5["label"="lib"; ];',
+        "  0 -> 1[];",
+        "  1 -> 2[];",
+        "  0 -> 3[];",
+        "  3 -> 4[];",
+        "  4 -> 2[];",
+        "  0 -> 5[];",
+        "  5 -> 2[];",
+        "}",
+      }, "\n"),
+      text
+    )
+    assert.same({ "req.body", "x", 'query("q") + x', "y", "lib", "lib" }, graph.dot_labels(text))
+    -- graph nodes have bqrs end columns, and carry the panel nodes to visit
+    assert.equals(4, nodes[2].url.endColumn)
+    assert.equals(5, paths[1][2].url.endColumn)
+    assert.equals(paths[1][2], nodes[2].panel)
+    assert.is_nil(nodes[5].url)
+  end)
+
+  it("tell the node of a step, also when an earlier path has it", function()
+    local paths = result_paths()
+    assert.equals(2, select(3, graph.paths_graph(paths, paths[1][2])))
+    assert.equals(2, select(3, graph.paths_graph(paths, paths[4][2])))
+    assert.equals(4, select(3, graph.paths_graph(paths, paths[2][3])))
+    assert.is_nil(select(3, graph.paths_graph(paths, paths[1][4])))
+    assert.is_nil(select(3, graph.paths_graph(paths)))
+  end)
+end)
+
 describe("graph viewer", function()
   local bufnr, state, visited, notified
 
@@ -678,6 +758,23 @@ describe("graph viewer", function()
     config.values.graph.follow_source = false
     bufnr = graph.open(write(diamond), diamond_nodes)
     assert.equals(4, #followed)
+  end)
+
+  it("shows the paths of a result, visiting their steps in the panel", function()
+    local paths = result_paths()
+    local jumped
+    panel.jump_to_node = function(node, opts)
+      if not opts.stay_in_panel then
+        jumped = node
+      end
+    end
+    bufnr = graph.open_paths(paths, paths[2][2], "js/sql-injection-2")
+    state = graph._state(bufnr)
+    assert.equals("codeql-graph://paths-js-sql-injection-2", vim.api.nvim_buf_get_name(bufnr))
+    assert.equals(4, state.selected)
+    assert.matches("^  o", lines()[1])
+    press "<CR>"
+    assert.equals(paths[2][2], jumped)
   end)
 
   it("shows the dot source of graphs it can't draw", function()

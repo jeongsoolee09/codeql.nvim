@@ -209,6 +209,7 @@ require("codeql").setup {
 - `QL results set [name]`: Chooses the result set of raw results to show.
 - `QL results diagnostics`: Toggles diagnostics for the results of the current page.
 - `QL results locations`: Picks one of the locations of the current page to go to.
+- `QL results path-graph`: Shows the paths of the path-problem result at the cursor of the panel as a graph, see [Graph Viewer](#graph-viewer).
 - `QL alert next|prev`: Goes to the next or previous alert, from any window.
 - `QL alert next-location|prev-location`: Goes to the next or previous location of the current alert.
 - `QL alert copy-location`: Copies the current location as `file:line:column`.
@@ -242,6 +243,7 @@ After running a query or quick evaluating a predicate, results will be rendered 
 - `Enter` (on a visitable result node): opens node file in nvim and moves cursor to window with source code file
 - `p`: similar to `Enter` but keeps cursor on the results panel
 - `N`: change to next path
+- `gG`: show the paths of the result as a graph
 - `P`: change to previous path
 - `f`: filter issues by issue label
 - `F`: filter issues
@@ -276,6 +278,8 @@ Results of `@kind graph` queries, like those of `QL view cfg`, are drawn as text
 Branches run side by side, so the nodes at the same depth of each branch share a row, with their labels listed from left to right. Separate parts of a graph are drawn one below the other. `.` starts the lane of another successor and `'` ends that of another predecessor, edges pointing up the diagram are listed after the label as `^ LABEL`. Nodes are bold (`CodeqlGraphNode`). The selected node is drawn as `x`, it and its label in bold red (`CodeqlGraphSelected`), brighter on dark backgrounds, and described below the diagram, with its predecessors and successors.
 
 As the selection moves, the source location of the selected node is shown in another window, without leaving the diagram, and highlighted with `CodeqlFollowSource`. Set `graph.follow_source = false` to turn this off.
+
+`QL results path-graph`, or `gG` in the panel, shows the paths of the path-problem result at the cursor as a graph, its sources at the top and its sink at the bottom. Steps at the same location are a single node, so you can see where the paths of a result part ways and join again. With the cursor on a step of a path, its node is selected, and visiting a node goes to its step like the panel.
 
 `QL view ast-graph` shows the AST of the current file as a tree drawn from left to right: each top-level node at the left, its children at its right, one below the other. Since ASTs are dense, nodes only show their types like `[IfStmt]`, and the winbar and the description below the diagram show the full label and location of the selected node. In these trees, `l` / `h` select the first child or the parent, and `j` / `k` the next or previous sibling. `za` / `zc` / `zo` toggle, fold or unfold the subtree of the selected node, and `zR` / `zM` unfold or fold them all; a folded node shows how many nodes it hides, and selecting one of them, with `l`, `g<CR>` or a button, unfolds it. `t` turns the diagram to draw it top down like other graphs, and back; any graph that is a tree can be turned. Set `graph.ast_direction = "down"` to draw ASTs top down at first.
 

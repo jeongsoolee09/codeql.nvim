@@ -116,6 +116,7 @@ local function print_help(bufnr)
     print_to_panel(bufnr, '" K: Preview the location')
     print_to_panel(bufnr, '" P: Previous path')
     print_to_panel(bufnr, '" N: Next path')
+    print_to_panel(bufnr, '" gG: Show the paths as a graph')
     print_to_panel(bufnr, '" ]a/[a: Next/previous alert')
     print_to_panel(bufnr, '" ]l/[l: Next/previous location of the alert')
     print_to_panel(bufnr, '" gl: Go to a location of this page')
@@ -665,6 +666,7 @@ function M.apply_mappings()
     ["]l"] = { "codeql.alerts", "next_location", "Next location of the alert" },
     ["[l"] = { "codeql.alerts", "prev_location", "Previous location of the alert" },
     ["gl"] = { "codeql.alerts", "pick_location", "Go to a location of the results" },
+    ["gG"] = { "codeql.panel", "path_graph", "Show the paths of the result as a graph" },
   }
   for lhs, spec in pairs(keys) do
     vim.keymap.set("n", lhs, function()
@@ -1306,6 +1308,29 @@ function M.focus_issue(bufnr, issue)
   if line and win then
     vim.api.nvim_win_set_cursor(win, { line, 0 })
   end
+end
+
+-- shows the paths of the path-problem result at the cursor of the results
+-- panel as a graph, with the node of the step at the cursor selected
+function M.path_graph()
+  local bufnr = M.get_panel_bufnr()
+  local issue = bufnr and M.get_current_issue(bufnr)
+  -- the paths of path-problem results start at a source
+  local first = issue and issue.paths[1] and issue.paths[1][1]
+  if not (first and first.mark == "⭃") then
+    util.err_message "No path-problem result with paths at the cursor"
+    return
+  end
+  local win = get_panel_window(bufnr)
+  local entry = win and M.panels[bufnr].line_map[vim.api.nvim_win_get_cursor(win)[1]]
+  local step = entry and entry.kind == "node" and entry.obj or nil
+  local index = 0
+  for i, other in ipairs(M.get_issues(bufnr)) do
+    if other == issue then
+      index = i
+    end
+  end
+  require("codeql.graph").open_paths(issue.paths, step, string.format("%s-%d", issue.query_id or "results", index))
 end
 
 -- returns the issue that the cursor of the panel in BUFNR is on
