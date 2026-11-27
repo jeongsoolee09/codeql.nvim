@@ -1060,8 +1060,8 @@ local function cost_chunks(sum, before)
   return text
 end
 
--- tells beside each definition of the query what its relations cost in the
--- last run, and in the run before
+-- tells at the end of each definition of the query what its relations cost
+-- in the last run, and in the run before
 local function decorate_source(state)
   vim.api.nvim_buf_clear_namespace(state.src, cost_ns, 0, -1)
   if not state.costs or not state.result then
@@ -1078,7 +1078,8 @@ local function decorate_source(state)
     local sum = names[def] and sum_costs(state.costs, names[def])
     if sum then
       local before = state.before and sum_costs(state.before, names[def])
-      vim.api.nvim_buf_set_extmark(state.src, cost_ns, def.srow, 0, {
+      -- at its end, like at the ends of the blocks in the dumps
+      vim.api.nvim_buf_set_extmark(state.src, cost_ns, def.erow, 0, {
         virt_text = cost_chunks(sum, before),
         strict = false,
       })

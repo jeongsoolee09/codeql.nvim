@@ -792,11 +792,12 @@ describe("xray columns", function()
         end
         return out
       end
-      assert.are.same(text, src_marks(11))
+      assert.are.same({}, src_marks(11))
+      assert.are.same(text, src_marks(13))
       assert.are.same({}, src_marks(21))
       -- compiled again without its code: nothing it cost
       xray.show(state, { success = true, DIL = {}, RA = {}, messages = {} })
-      assert.are.same({}, src_marks(11))
+      assert.are.same({}, src_marks(13))
       xray.show(state, { success = true, DIL = dil, RA = ra, messages = {} })
       -- 600 tuples for 10 rows, of the plan evaluated
       assert.are.same({ "600 ", "CodeqlXrayBlowup" }, below[2][1])
