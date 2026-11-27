@@ -55,6 +55,14 @@ function M.setup(opts)
       -- the image format cycled to when graphviz is installed
       image_format = "svg",
     },
+    xref = {
+      -- definitions and references of source archive files are resolved by
+      -- running a query the first time they are looked up with gd or gr, true
+      -- resolves both whenever a file is opened
+      resolve_on_visit = false,
+      -- milliseconds a lookup waits for them to be resolved
+      timeout = 120000,
+    },
     database_history = {
       -- where the databases used in each project are remembered, false to disable
       file = vim.fn.stdpath "state" .. "/codeql/database-history.json",

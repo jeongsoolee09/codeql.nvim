@@ -147,7 +147,9 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - graph.image_format: The image format `f` cycles to in the graph viewer, when graphviz is installed (default: `"svg"`)
 - graph.follow_source: Show and highlight the source of the selected node of the graph viewer in another window (default: `true`)
 - graph.ast_direction: `"right"` to draw ASTs from left to right, or `"down"` to draw them top down (default: `"right"`)
-- graph.ast_sync: select the node at the cursor of the source of an AST graph (default: `true`)
+- graph.ast_sync: Select the node at the cursor of the source of an AST graph (default: `true`)
+- xref.resolve_on_visit: Resolve the definitions and references of a `ql:/` file as soon as it is opened, rather than when first looked up (default: `false`)
+- xref.timeout: Milliseconds `gd` and `gr` wait for definitions or references to be resolved (default: `120000`)
 
 eg:
 
@@ -228,6 +230,9 @@ require("codeql").setup {
 
 - `gd`: On a `ql:/` file, jumps to the symbol definition.
 - `gr`: On a `ql:/` file, show symbol references in the QuickFix window.
+
+The definitions and references of a `ql:/` file are resolved by running the `localDefinitions` or `localReferences` query the first time `gd` or `gr` is used in it, waiting for the query, and cached from then on. Set `xref.resolve_on_visit = true` to resolve both whenever a file is opened instead.
+
 - `<leader>qr`: Runs the current query.
 - `<leader>qe`: Quick evaluate the selected predicate.
 - `<leader>qp`: Quick evaluate the enclosing predicate.

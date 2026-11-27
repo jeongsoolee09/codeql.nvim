@@ -1,4 +1,5 @@
 local util = require "codeql.util"
+local config = require "codeql.config"
 local vim = vim
 
 local M = {}
@@ -8,11 +9,84 @@ M.cache = {
   references = {},
 }
 
+-- how far the definitions and references of each source archive file are
+-- resolved: a run of their query while it runs, "done" once it is cached
+M.resolved = {
+  definitions = {},
+  references = {},
+}
+
 function M.clear_cache()
   M.cache = {
     definitions = {},
     references = {},
   }
+  M.resolved = {
+    definitions = {},
+    references = {},
+  }
+end
+
+local queries = { definitions = "localDefinitions", references = "localReferences" }
+
+-- runs the query resolving the KIND xrefs, "definitions" or "references", of
+-- the source archive file FNAME, unless they are resolved or being resolved.
+-- Returns whether they are or will be.
+function M.resolve(kind, fname)
+  local resolved = M.resolved[kind]
+  if resolved[fname] then
+    return true
+  end
+  local run = {}
+  resolved[fname] = run
+  local started = require("codeql").run_templated_query(queries[kind], fname, function(ok)
+    -- a failed run may be run again, unless another one runs already
+    if ok then
+      resolved[fname] = "done"
+    elseif resolved[fname] == run then
+      resolved[fname] = nil
+    end
+  end)
+  if not started and resolved[fname] == run then
+    resolved[fname] = nil
+  end
+  return resolved[fname] ~= nil
+end
+
+-- waits for the KIND xrefs of the source archive file FNAME to be resolved,
+-- running their query when they aren't, see `M.resolve`, for at most
+-- `xref.timeout` milliseconds.  Returns whether they are.
+function M.ensure(kind, fname)
+  local resolved = M.resolved[kind]
+  if resolved[fname] == "done" then
+    return true
+  end
+  if not config.database.path then
+    util.err_message(string.format("Cannot resolve %s without a database, see :QL db set", kind))
+    return false
+  end
+  if not M.resolve(kind, fname) then
+    return false
+  end
+  local run = resolved[fname]
+  if run == "done" then
+    return true
+  end
+  local name = vim.fn.fnamemodify(fname, ":t")
+  util.message(string.format("Resolving CodeQL %s for %s, please hold.", kind, name))
+  local timeout = (config.values.xref or {}).timeout or 120000
+  vim.wait(timeout, function()
+    return resolved[fname] ~= run
+  end, 50)
+  if resolved[fname] == "done" then
+    return true
+  end
+  if resolved[fname] == run then
+    -- timed out or interrupted: let a later lookup run the query again
+    resolved[fname] = nil
+    util.message(string.format("Gave up resolving CodeQL %s for %s.", kind, name))
+  end
+  return false
 end
 
 local function add_to_cache(kind, fname, lnum, range, location)
@@ -97,6 +171,9 @@ function M.find_at_cursor(kind)
   local prefix = vim.split(bufname, "://")[1]
   local fname = vim.split(bufname, "://")[2]
   local word_at_cursor = ""
+  if not M.ensure(kind, fname) then
+    return
+  end
 
   local key = string.format("/%s::%d", fname, row)
   local entry = M.cache[kind][key]
