@@ -93,7 +93,9 @@ function M.process_results(opts, info)
     end
     return
   elseif not opts.counted then
-    message(string.format("Processing %d results for %s", count, queryPath))
+    -- the results of templated queries show up by themselves
+    local processing = templated and util.debug or util.message
+    processing(string.format("Processing %d results for %s", count, queryPath))
   end
 
   -- process ASTs, definitions and references

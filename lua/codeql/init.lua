@@ -335,6 +335,7 @@ function M.run_print_ast(as_graph)
   require("codeql.ast")._entries[bufnr].as_graph = as_graph and { cursor[1], cursor[2] + 1 } or nil
 
   local fname = vim.split(bufname, "://")[2]
+  util.message(string.format("Cooking up AST for %s, please hold.", vim.fs.basename(fname)))
   M.run_templated_query("printAst", fname)
 end
 
