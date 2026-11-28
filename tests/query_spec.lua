@@ -51,6 +51,35 @@ describe("running queries", function()
     assert.same({}, errors)
   end)
 
+  it("runs a query cold after clearing the cache of the database, and not when it can't", function()
+    config.database = { path = "/db" }
+    local clear_cache, cleared, opts = queryserver.clear_cache, {}, nil
+    local ok_to_clear = false
+    queryserver.clear_cache = function(db, cb)
+      table.insert(cleared, db)
+      cb(ok_to_clear)
+    end
+    queryserver.run_query = function(o)
+      opts = o
+      table.insert(ran, vim.fs.basename(o.query))
+    end
+    local ok, err = pcall(function()
+      vim.cmd.edit(vim.fn.tempname() .. "/Foo.ql")
+      codeql.run_query_cold()
+      assert.same({ "/db" }, cleared)
+      assert.same({}, ran)
+      ok_to_clear = true
+      codeql.run_query_cold()
+      assert.same({ "Foo.ql" }, ran)
+      assert.is_true(opts.cold)
+      codeql.run_query()
+      assert.same({ "/db", "/db" }, cleared)
+      assert.is_nil(opts.cold)
+    end)
+    queryserver.clear_cache = clear_cache
+    assert(ok, err)
+  end)
+
   it("says when the buffer isn't QL, before looking for a database", function()
     config.database = nil
     query_in "index.js"

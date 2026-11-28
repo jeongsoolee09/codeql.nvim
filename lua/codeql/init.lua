@@ -249,9 +249,34 @@ function M.query(quick_eval, position, extra)
     libraryPath = libPaths.libraryPath,
     dbschemePath = libPaths.dbscheme,
     count_only = extra and extra.count_only,
+    cold = extra and extra.cold,
   }
 
+  if opts.cold then
+    -- nothing read from the cache, for times to compare with another cold run
+    queryserver.clear_cache(dbPath, function(cleared)
+      if cleared then
+        queryserver.run_query(opts)
+      end
+    end)
+    return
+  end
   queryserver.run_query(opts)
+end
+
+-- runs the query of the current buffer with an empty cache
+function M.run_query_cold()
+  M.query(false, util.get_current_position(), { cold = true })
+end
+
+-- clears the cache of the evaluation of queries on the current database
+function M.clear_database_cache()
+  local db = config.database
+  if not db or not db.path then
+    util.err_message "Missing database. Use `:QL db set` command"
+    return
+  end
+  require("codeql.queryserver").clear_cache(db.path, function() end)
 end
 
 -- formats the lines FIRST to LAST of the current buffer, all of them by default
@@ -573,6 +598,12 @@ local commands = {
         M.unset_database()
       end,
     },
+    ["clear-cache"] = {
+      description = "Clear the evaluation cache of the database, so the next run computes everything",
+      handler = function()
+        M.clear_database_cache()
+      end,
+    },
     browse = {
       description = "Browse the CodeQL database",
       handler = function()
@@ -627,6 +658,12 @@ local commands = {
       description = "Run the current query",
       handler = function()
         M.run_query()
+      end,
+    },
+    ["run-cold"] = {
+      description = "Run the current query with an empty evaluation cache, for times to compare",
+      handler = function()
+        M.run_query_cold()
       end,
     },
     cancel = {
