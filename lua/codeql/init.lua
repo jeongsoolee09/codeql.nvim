@@ -780,9 +780,36 @@ local commands = {
       end,
     },
     sort = {
-      description = "Sort the results by a column",
-      handler = function(column, direction)
-        require("codeql.results").sort(column, direction)
+      description = "Sort the results by columns, like `name, count desc`",
+      handler = function(...)
+        local spec = table.concat({ ... }, " ")
+        require("codeql.results").sort(spec ~= "" and spec or nil)
+      end,
+    },
+    filter = {
+      description = "Filter the results by a condition, like `count >= 10` or `name ~ ^get`",
+      handler = function(...)
+        local spec = table.concat({ ... }, " ")
+        require("codeql.results").filter(spec ~= "" and spec or nil)
+      end,
+    },
+    unfilter = {
+      description = "Remove a condition of the results filter, or `all` of them",
+      handler = function(index)
+        require("codeql.results").unfilter(index)
+      end,
+    },
+    columns = {
+      description = "Choose the columns of the results to show, like `name, count`",
+      handler = function(...)
+        local spec = table.concat({ ... }, " ")
+        require("codeql.results").columns(spec ~= "" and spec or nil)
+      end,
+    },
+    reset = {
+      description = "Reset the sort, filter and columns of the results",
+      handler = function()
+        require("codeql.results").reset()
       end,
     },
     set = {
