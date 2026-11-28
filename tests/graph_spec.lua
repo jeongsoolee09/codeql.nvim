@@ -890,6 +890,18 @@ describe("graph viewer", function()
     assert.same({}, visited)
   end)
 
+  it("describes nodes with their details, keeping the buttons in place", function()
+    local nodes = vim.deepcopy(diamond_nodes)
+    nodes[1].details = { "Contents: [f, g]" }
+    bufnr = graph.open(write(diamond), nodes)
+    state = graph._state(bufnr)
+    assert.same({ "  Location: a.js:1", "  Contents: [f, g]" }, vim.list_slice(lines(), 6, 7))
+    local row = vim.fn.search("Successors: ", "n")
+    vim.api.nvim_win_set_cursor(0, { row, #lines()[row] - 1 })
+    press "<CR>"
+    assert.equals(3, state.selected)
+  end)
+
   it("picks nodes to visit by their label", function()
     local select = vim.ui.select
     vim.ui.select = function(items, opts, choose)

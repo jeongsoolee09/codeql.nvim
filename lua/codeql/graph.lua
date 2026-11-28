@@ -913,6 +913,10 @@ local function render_details(state)
   local start = state.height
   local lines = { "", "  " .. label(state, id), "  Location: " .. (location(state, id) or "unknown") }
   local marks = { { 1, 2, #lines[2], "CodeqlGraphSelectedLabel" } }
+  local node = state.nodes and state.nodes[id]
+  for _, line in ipairs(node and node.details or {}) do
+    table.insert(lines, "  " .. line)
+  end
   state.buttons = {}
   local function list(title, ids, label_of)
     local line = "  " .. title .. ": "
