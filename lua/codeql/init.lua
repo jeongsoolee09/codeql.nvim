@@ -837,6 +837,20 @@ local commands = {
       end,
     },
   },
+  flow = {
+    explore = {
+      description = "Explore how far flow gets from a source and to a sink, `[MODULE] [LIMIT]`",
+      handler = function(...)
+        require("codeql.flow").explore(...)
+      end,
+    },
+    pick = {
+      description = "Pick another source and sink of the last flow exploration",
+      handler = function()
+        require("codeql.flow").pick()
+      end,
+    },
+  },
   alert = {
     next = {
       description = "Go to the next alert",
