@@ -131,6 +131,7 @@ describe("query results", function()
     results "printAst.ql"
     assert.same({}, rendered)
     results "printCfg.ql"
+    results "printLocalFlow.ql"
     assert.same({}, messages)
   end)
 end)

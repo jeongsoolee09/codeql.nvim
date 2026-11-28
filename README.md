@@ -13,6 +13,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 - Graph viewer for `@kind graph` results and control flow graphs, drawn as text like `undo-tree-visualize`
 - Query x-ray, the DIL and RA a query compiles to beside it, like Compiler Explorer
 - Data flow exploration, how far flow gets from a source and to a sink, to find where an expected alert gets lost
+- Local data flow graphs of functions, each step labelled as value, taint, store or read
 - Alert and location navigation from source buffers
 - Database history per project
 - Query formatting
@@ -241,6 +242,7 @@ Raw results are sorted, then filtered, then projected to the columns chosen, and
 - `QL server clear-cache`: Forgets the cached metadata, definitions and pages of results.
 - `QL ast print`: On a `ql:/` buffer, prints the AST of the current file.
 - `QL view ast-graph`: On a `ql:/` buffer, shows the AST of the current file in the graph viewer, with the innermost node at the cursor selected.
+- `QL view flow`: On a `ql:/` buffer, shows the local data flow graph of the function or toplevel at the cursor in the graph viewer, see [Local Data Flow](#local-data-flow). JavaScript and TypeScript only, with a query that comes with codeql.nvim like printCfg's.
 - `QL view cfg`: On a `ql:/` buffer, shows the control flow graph of the function or toplevel at the cursor in the graph viewer. JavaScript and TypeScript use a printCfg query that comes with codeql.nvim, run with the packs of a query pack you have open, or of the working directory.
 - `QL sarif load <path to SARIF file>`: Loads the issues of a SARIF file. To browse the results, use `QL db set` before.
 - `QL sarif permalink`: Copies a permalink to the current line of a SARIF file.
@@ -329,6 +331,7 @@ While an AST graph is shown, moving the cursor in its source file selects the in
 - `<LeftMouse>`: select the node of the label or lane clicked, or visit it when it is selected
 - `f`: cycle between the text diagram, the dot source and an image rendered by graphviz
 - `t`: turn a tree to draw it from left to right, or top down
+- `L`: show the local data flow graph of the function of the selected node, with the node selected, see [Local Data Flow](#local-data-flow)
 - `<Tab>` / `za`, `zc`, `zo`: toggle, fold or unfold the nodes below the selected node, like folds in Vim
 - `<S-Tab>` / `zR`, `zM`: unfold or fold all nodes
 - `gr`: redraw
@@ -348,6 +351,19 @@ Then you pick a source, a sink, or both, and the [graph viewer](#graph-viewer) s
 - `<implicit read>`: contents are read implicitly there, as configured for sinks and additional steps
 
 The gap between the `stops` of the source and the `starts` of the sink is where a missing step, or a model of it, would go. A `content mismatch` is where flow arrives without the contents the sink needs, like a plain `DataFlow::Global` from `req` to `eval(req.body.x)`, which needs taint tracking or a read step. `QL flow pick` picks another pair without running again.
+
+## Local Data Flow
+
+`QL view flow` shows the data flow nodes of the function or toplevel at the cursor and the local steps between them in the [graph viewer](#graph-viewer), with the node at the cursor selected. Each edge is labelled with the kind of step, which is what a flow configuration builds on:
+
+- `value`: a value-preserving step, what `DataFlow` follows
+- `taint`: a step only taint tracking follows, like from `x` to `x + y`
+- `store c`: the value is stored into content `c` of the successor, like an array element or a property
+- `read c`: content `c` of the predecessor is read, like `req.body` from `req`
+
+A pair of nodes may have more than one, like `read body | taint`: a plain data flow configuration needs `req` to carry `body` content to get to `req.body`, while taint tracking steps over it. Nodes that path explanations leave out, like SSA nodes, are skipped, and so are their steps, merged into the ones around them.
+
+`L` in any graph whose nodes have locations, like those of `QL flow explore`, shows the local flow of the function of the selected node, with it selected, to see which steps there are around where flow stops.
 
 ## Query X-Ray
 
