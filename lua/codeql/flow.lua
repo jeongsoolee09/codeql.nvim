@@ -129,10 +129,18 @@ end
 
 -- the access paths APS as shown in a node label, the shortest ones first and
 -- at most MAX of them, 3 by default, as reverse flow is told of all the
--- contents a sink might take
-function M.shown_aps(aps, max)
+-- contents a sink might take.  No contents, "", are shown as `[]` when
+-- EMPTY, else left out.
+function M.shown_aps(aps, max, empty)
   max = max or 3
-  local sorted = vim.deepcopy(aps)
+  local sorted = {}
+  for _, ap in ipairs(aps) do
+    if ap ~= "" then
+      table.insert(sorted, ap)
+    elseif empty then
+      table.insert(sorted, "[]")
+    end
+  end
   table.sort(sorted, function(a, b)
     if #a ~= #b then
       return #a < #b
@@ -145,6 +153,20 @@ function M.shown_aps(aps, max)
     text = text .. string.format(" +%d", #sorted - max)
   end
   return text
+end
+
+-- the access paths both in A and in B, in the order of A
+function M.common_aps(a, b)
+  local in_b, common = {}, {}
+  for _, ap in ipairs(b) do
+    in_b[ap] = true
+  end
+  for _, ap in ipairs(a) do
+    if in_b[ap] then
+      table.insert(common, ap)
+    end
+  end
+  return common
 end
 
 local function entity_key(entity)
@@ -184,8 +206,9 @@ end
 -- sink SINK backward, either may be nil: its dot source, its nodes for
 -- `graph.open` and the information on them, by node id.  Nodes are marked
 -- `source` and `sink`, `stops` where forward flow ends short of the sink,
--- `starts` where backward flow ends short of the source, and `path` when
--- both reach them.
+-- `starts` where backward flow ends short of the source, `path` when both
+-- reach them with the same access path, and `content mismatch` when they
+-- reach them with different ones.
 function M.build(data, source, sink)
   local infos, order = {}, {}
   local function info(entity)
@@ -199,8 +222,9 @@ function M.build(data, source, sink)
   local function add_ap(node, text, side)
     local parsed = M.parse_text(text, node.entity.label)
     node.implicit_read = node.implicit_read or parsed.implicit_read
-    local ap = parsed.ap
-    if ap and not node.seen[side .. ap] then
+    -- "" for no contents, which only matches no contents
+    local ap = parsed.ap or ""
+    if not node.seen[side .. ap] then
       node.seen[side .. ap] = true
       table.insert(node.aps[side], ap)
     end
@@ -254,8 +278,21 @@ function M.build(data, source, sink)
     if node.sink then
       table.insert(node.marks, "sink")
     end
-    if node.fwd and node.rev then
+    -- the source starts and the sink ends with no contents, whatever else
+    -- they have, like the contents read implicitly at the sink
+    local fwd_aps = node.source and vim.list_extend({ "" }, node.aps.fwd) or node.aps.fwd
+    local rev_aps = node.sink and vim.list_extend({ "" }, node.aps.rev) or node.aps.rev
+    local common = node.fwd and node.rev and M.common_aps(fwd_aps, rev_aps)
+    local shown
+    if common and #common > 0 then
       table.insert(node.marks, "path")
+      shown = M.shown_aps(common)
+    elseif common then
+      -- flow gets there, but not with the contents the sink needs
+      table.insert(node.marks, "content mismatch")
+      shown = string.format("has %s needs %s", M.shown_aps(fwd_aps, nil, true), M.shown_aps(rev_aps, nil, true))
+    else
+      shown = M.shown_aps(node.fwd and fwd_aps or rev_aps)
     end
     if node.fwd and not node.out.fwd and not node.sink then
       table.insert(node.marks, "stops")
@@ -267,9 +304,8 @@ function M.build(data, source, sink)
       table.insert(node.marks, "implicit read")
     end
     local label = node.entity.label or tostring(node.entity)
-    local aps = M.shown_aps(#node.aps.fwd > 0 and node.aps.fwd or node.aps.rev)
-    if aps ~= "" then
-      label = label .. " " .. aps
+    if shown ~= "" then
+      label = label .. " " .. shown
     end
     if #node.marks > 0 then
       label = label .. "  <" .. table.concat(node.marks, ", ") .. ">"

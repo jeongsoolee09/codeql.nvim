@@ -341,12 +341,13 @@ When a path-problem query misses an alert you expect, `QL flow explore` shows ho
 Then you pick a source, a sink, or both, and the [graph viewer](#graph-viewer) shows the flow forward from the source and backward to the sink. Node labels show the access paths of the flow there, the head content and the length, like `[password]` or `[body, ... (2)]`, forward ones where there are, else the ones the sink needs, shortest first. Nodes are marked:
 
 - `<source>`, `<sink>`: the picked source and sink
-- `<path>`: reached both from the source and backward from the sink
+- `<path>`: reached both from the source and backward from the sink, with the same access path
+- `<content mismatch>`: reached both ways, but with other contents than the sink needs, shown as `has [] needs [body, ... (2)]`; `[]` is no contents
 - `<stops>`: forward flow ends there short of the sink
 - `<starts>`: backward flow ends there short of the source
 - `<implicit read>`: contents are read implicitly there, as configured for sinks and additional steps
 
-The gap between the `stops` of the source and the `starts` of the sink is where a missing step, or a model of it, would go. `QL flow pick` picks another pair without running again.
+The gap between the `stops` of the source and the `starts` of the sink is where a missing step, or a model of it, would go. A `content mismatch` is where flow arrives without the contents the sink needs, like a plain `DataFlow::Global` from `req` to `eval(req.body.x)`, which needs taint tracking or a read step. `QL flow pick` picks another pair without running again.
 
 ## Query X-Ray
 
