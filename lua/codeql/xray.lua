@@ -763,8 +763,20 @@ local function set_winbar(state, view)
     local gone = state.gone and state.gone[view.kind] or 0
     if view.cost then
       local text = string.format("⏱ %s of %s", milliseconds(view.cost), milliseconds(state.costs.total))
+      if state.costs.entry and state.costs.entry.cold then
+        text = text .. " cold"
+      end
       if view.cost_before then
-        text = text .. string.format(", was %s of %s", milliseconds(view.cost_before), milliseconds(state.before.total))
+        text = text
+          .. string.format(
+            ", %s %s of %s",
+            performance.is_baseline(state.before.entry) and "baseline" or "was",
+            milliseconds(view.cost_before),
+            milliseconds(state.before.total)
+          )
+        if state.before.entry.cold then
+          text = text .. " cold"
+        end
       end
       table.insert(parts, text)
     end
@@ -1281,7 +1293,7 @@ local function decorate(state, view)
   if not costs or not state.result then
     return
   end
-  view.cost, view.cost_before, view.blowups = 0, state.before and 0 or nil, {}
+  view.cost, view.cost_before, view.blowups, view.hot = 0, state.before and 0 or nil, {}, {}
   -- the row of the dump each evaluated step was matched with
   view.step_rows = {}
   local function chunk(text)
@@ -1307,6 +1319,10 @@ local function decorate(state, view)
       for _, cost in ipairs(found) do
         vim.list_extend(pipelines, cost.pipelines)
       end
+      local pipelines_before = {}
+      for _, cost in ipairs(state.before and select(2, sum_costs(state.before, span.block.names)) or {}) do
+        vim.list_extend(pipelines_before, cost.pipelines)
+      end
       -- the runs of steps up to each return, each told the counts of the
       -- evaluated pipeline of the same shape
       local segments, segment = {}, {}
@@ -1321,22 +1337,29 @@ local function decorate(state, view)
       if #segment > 0 then
         segments[#segments + 1] = segment
       end
-      local used = {}
-      for _, seg in ipairs(segments) do
-        local match
-        for _, pipeline in ipairs(pipelines) do
+      -- the first pipeline of PIPELINES not USED with the steps of SEG
+      local function shaped(seg, list, used)
+        for _, pipeline in ipairs(list) do
           if not used[pipeline] and #pipeline.steps == #seg then
-            match = pipeline
+            local same = true
             for i, s in ipairs(seg) do
               if pipeline.steps[i].skeleton ~= s.skeleton then
-                match = nil
+                same = false
                 break
               end
             end
-            if match then
-              break
+            if same then
+              return pipeline
             end
           end
+        end
+      end
+      local used, used_before = {}, {}
+      for _, seg in ipairs(segments) do
+        local match = shaped(seg, pipelines, used)
+        local was = match and shaped(seg, pipelines_before, used_before)
+        if was then
+          used_before[was] = true
         end
         if match then
           used[match] = true
@@ -1348,6 +1371,14 @@ local function decorate(state, view)
               gutter(view.buf, s.row, view.lines[s.row + 1], count(evaluated.count), group)
               if group == "CodeqlXrayBlowup" then
                 view.blowups[#view.blowups + 1] = s.row
+              end
+              view.hot[#view.hot + 1] = { row = s.row, count = evaluated.count }
+              -- the tuples of the same step in the run compared with
+              local before = was and was.steps[i].count
+              if before and before ~= evaluated.count then
+                vim.api.nvim_buf_set_extmark(view.buf, cost_ns, s.row, 0, {
+                  virt_text = { { "  was " .. count(before), "CodeqlXrayWas" } },
+                })
               end
             end
             -- the same step on other relations
@@ -1391,6 +1422,9 @@ local function decorate(state, view)
       end
     end
   end
+  table.sort(view.hot, function(a, b)
+    return a.count > b.count or a.count == b.count and a.row < b.row
+  end)
   for _, fold in ipairs(view.folds or {}) do
     fold.cost = 0
     for _, span in ipairs(view.spans) do
@@ -1798,6 +1832,32 @@ local function goto_source(state, view)
 end
 
 -- goes to the next or previous step blowing up in the last run
+-- goes to the step making the most tuples after the one at the cursor in
+-- DIRECTION, by their number
+local function jump_hot(view, direction)
+  local hot = view.hot or {}
+  if #hot == 0 then
+    util.message "No counts of the steps: p runs the query"
+    return
+  end
+  local row = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local at
+  for i, step in ipairs(hot) do
+    if step.row == row then
+      at = i
+    end
+  end
+  local i = at and at + direction or (direction > 0 and 1 or #hot)
+  if i < 1 or i > #hot then
+    util.message(direction > 0 and "No step makes fewer tuples" or "No step makes more tuples")
+    return
+  end
+  vim.cmd "normal! m'"
+  vim.api.nvim_win_set_cursor(0, { hot[i].row + 1, 0 })
+  vim.cmd "normal! zv"
+  util.message(string.format("Step %d of %d by tuples: %s", i, #hot, count(hot[i].count)))
+end
+
 local function jump_blowup(view, direction)
   local row = vim.api.nvim_win_get_cursor(0)[1] - 1
   local rows = view.blowups or {}
@@ -2001,6 +2061,25 @@ local function set_keymaps(state, view)
       require("codeql").run_query()
     end)
   end, "run the query, telling where its time goes")
+  map("P", function(s)
+    vim.api.nvim_buf_call(s.src, function()
+      require("codeql").run_query_cold()
+    end)
+  end, "run the query with an empty cache, for times to compare with another cold run")
+  map("B", function(s)
+    local last = performance.last(s.path)
+    if last then
+      performance.pin(last)
+    else
+      util.message "No run of the query to pin yet: p runs it"
+    end
+  end, "pin the last run as the baseline the later runs compare with, or unpin it")
+  map("]h", function(_, v)
+    jump_hot(v, 1)
+  end, "next step by the tuples it makes, the most first")
+  map("[h", function(_, v)
+    jump_hot(v, -1)
+  end, "previous step by the tuples it makes")
   map("q", function(s)
     M.close(s.src)
   end, "close the x-ray")
@@ -2201,6 +2280,16 @@ function M.attach(src, kinds)
     pattern = "CodeqlQueryRun",
     callback = function(event)
       load_costs(state, event.data)
+    end,
+  })
+  vim.api.nvim_create_autocmd("User", {
+    group = state.group,
+    pattern = "CodeqlBaseline",
+    callback = function()
+      -- the costs compare with another run now
+      if state.costs then
+        load_costs(state, state.costs.entry)
+      end
     end,
   })
   local runs = require("codeql.history").entries()

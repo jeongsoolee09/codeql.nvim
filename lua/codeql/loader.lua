@@ -78,6 +78,7 @@ function M.process_results(opts, info)
       log_path = opts.log_path,
       quick_eval = opts.quick_eval,
       count_only = opts.count_only,
+      cold = opts.cold,
     }
   end
 

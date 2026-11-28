@@ -175,6 +175,58 @@ describe("the hotspots of a query run", function()
     })
   end)
 
+  it("compares the runs of a query with the pinned baseline, telling cold runs", function()
+    local history = require("codeql.history").entries()
+    local function log()
+      local path = vim.fn.tempname()
+      vim.fn.writefile({}, path)
+      return path
+    end
+    local base = { query = "/q/Foo.ql", epoch = 0, log_path = log(), cold = true }
+    local middle = { query = "/q/Foo.ql", epoch = 0, log_path = log() }
+    local run = { query = "/q/Foo.ql", epoch = 0, log_path = log(), cold = true }
+    local other = { query = "/q/Bar.ql", epoch = 0, log_path = log() }
+    local summary_events = performance.summary_events
+    performance.summary_events = function(entry, callback)
+      callback(entry == run and after() or before)
+    end
+    local ok, err = pcall(function()
+      vim.list_extend(history, { base, middle, other, run })
+      assert.are.equal(middle, performance.previous(run))
+      performance.pin(base)
+      assert.are.equal(base, performance.previous(run))
+      -- itself, and the runs of other queries, compare with the run before
+      assert.is_nil(performance.previous(base))
+      assert.is_nil(performance.previous(other))
+      performance.hotspots(run)
+      local title = vim.api.nvim_get_current_line()
+      vim.api.nvim_buf_call(vim.fn.bufnr "codeql://hotspots", function()
+        title = vim.fn.getline(1)
+      end)
+      assert.is_truthy(title:find(" cold: ", 1, true))
+      assert.is_truthy(title:find("cold (baseline)", 1, true))
+      -- both cold: nothing to tell about the cache
+      assert.is_falsy(title:find("run-cold", 1, true))
+      vim.api.nvim_feedkeys("b", "x", false)
+      assert.are.equal(run, performance.baseline)
+      performance.pin(run)
+      assert.is_nil(performance.baseline)
+      performance.hotspots(run)
+      title = vim.fn.getline(1)
+      assert.is_falsy(title:find("(baseline)", 1, true))
+      -- read from the cache, warm
+      assert.is_truthy(title:find("run-cold for comparable times", 1, true))
+    end)
+    performance.baseline = nil
+    performance.summary_events = summary_events
+    for i = #history, 1, -1 do
+      if vim.tbl_contains({ base, middle, run, other }, history[i]) then
+        table.remove(history, i)
+      end
+    end
+    assert(ok, err)
+  end)
+
   it("lists the relations by their blowup beside the run before, going to their QL and RA", function()
     local summary_events = performance.summary_events
     local run, previous = { query = "/q/Foo.ql", epoch = 0 }, { query = "/q/Foo.ql", epoch = 0 }

@@ -279,6 +279,7 @@ function M.run_query(opts)
           log_path = logPath and util.is_file(logPath) and logPath or nil,
           quick_eval = opts.quick_eval,
           count_only = opts.count_only,
+          cold = opts.cold,
           on_done = opts.on_done,
         }, loader.process_results)
       end
@@ -305,6 +306,31 @@ function M.run_query(opts)
   local sent
   sent, last_rpc_msg_id = M.client.request("evaluation/runQuery", runQuery_params, runQuery_callback)
   return sent ~= false
+end
+
+-- clears the cache of the evaluation of queries on the database at DB_PATH,
+-- so the next run computes everything again, then calls CB with whether it did
+function M.clear_cache(db_path, cb)
+  if not M.client then
+    M.client = M.start_server()
+  end
+  local sent = M.client.request("evaluation/clearCache", {
+    body = { db = db_path, dryRun = false },
+    progressId = next_progress_id(),
+  }, function(err, resp)
+    vim.schedule(function()
+      if err or not resp then
+        util.err_message("ERROR: Could not clear the cache: " .. vim.inspect(err))
+        cb(false)
+      else
+        util.message(resp.deletionMessage or ("Cleared the cache of " .. db_path))
+        cb(true)
+      end
+    end)
+  end)
+  if sent == false then
+    cb(false)
+  end
 end
 
 function M.register_database(database, cb)

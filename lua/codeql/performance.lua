@@ -432,7 +432,9 @@ local function has_log(entry)
 end
 
 local function clock(entry)
-  return entry.epoch and os.date("%H:%M:%S", entry.epoch) or entry.time or "?"
+  local time = entry.epoch and os.date("%H:%M:%S", entry.epoch) or entry.time or "?"
+  -- a run with an empty cache, its times comparable with another one's
+  return entry.cold and time .. " cold" or time
 end
 
 -- whether the history entries A and B are the same run, the data of an
@@ -441,8 +443,39 @@ function M.same_run(a, b)
   return a ~= nil and b ~= nil and a.log_path ~= nil and a.log_path == b.log_path
 end
 
--- the run of the same query before the history ENTRY, with an evaluator log
+-- the run pinned for the later runs of its query to be compared with
+M.baseline = nil
+
+-- pins the history ENTRY as the baseline of its query, or unpins it
+function M.pin(entry)
+  if M.same_run(M.baseline, entry) then
+    M.baseline = nil
+    util.message "Unpinned the baseline: runs compare with the one before again"
+  else
+    M.baseline = entry
+    util.message(
+      string.format(
+        "Pinned the run of %s at %s as the baseline to compare with",
+        vim.fn.fnamemodify(entry.query, ":t"),
+        clock(entry)
+      )
+    )
+  end
+  vim.api.nvim_exec_autocmds("User", { pattern = "CodeqlBaseline", data = entry, modeline = false })
+end
+
+-- whether the history ENTRY is the pinned baseline
+function M.is_baseline(entry)
+  return M.same_run(M.baseline, entry)
+end
+
+-- the run the history ENTRY compares with: the pinned baseline of its
+-- query, or the run of the same query before it, with an evaluator log
 function M.previous(entry)
+  local baseline = M.baseline
+  if baseline and baseline.query == entry.query and not M.same_run(baseline, entry) and has_log(baseline) then
+    return baseline
+  end
   local runs = require("codeql.history").entries()
   local found = false
   for i = #runs, 1, -1 do
@@ -574,13 +607,22 @@ function M.hotspots(entry, before)
           M.milliseconds(total(events))
         )
         if before_events then
-          title = title .. string.format(", %s at %s", M.milliseconds(total(before_events)), clock(before))
+          title = title
+            .. string.format(
+              ", %s at %s%s",
+              M.milliseconds(total(before_events)),
+              clock(before),
+              M.is_baseline(before) and " (baseline)" or ""
+            )
           if cached > 0 then
             -- what it computed before, it reads now
             title = title .. string.format(", which computed %d read from the cache now", cached)
+            if not (entry.cold and before.cold) then
+              title = title .. " (:QL query run-cold for comparable times)"
+            end
           end
         end
-        title = title .. "  (sorted by " .. data.by .. ": <CR> QL, r RA, s sort, q close)"
+        title = title .. "  (sorted by " .. data.by .. ": <CR> QL, r RA, s sort, b pin baseline, q close)"
         local header = {
           { pad("Blowup", 7, true) .. "  " },
           { pad("Peak", 6, true) .. "  " },
@@ -643,6 +685,9 @@ function M.hotspots(entry, before)
             M.show_ra(row.event.predicateName, row.step)
           end
         end, { buffer = bufnr, desc = "Go to the step of the relation making the most tuples" })
+        vim.keymap.set("n", "b", function()
+          M.pin(entry)
+        end, { buffer = bufnr, desc = "Pin this run as the baseline the later runs compare with" })
       end
       render()
     end

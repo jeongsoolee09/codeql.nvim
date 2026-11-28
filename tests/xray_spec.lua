@@ -852,6 +852,106 @@ describe("xray columns", function()
     assert(ok, err)
   end)
 
+  it("tells the tuples of each step in the run compared with, and goes to the steps by their tuples", function()
+    local performance = require "codeql.performance"
+    local history = require("codeql.history").entries()
+    local function log()
+      local path = vim.fn.tempname()
+      vim.fn.writefile({}, path)
+      return path
+    end
+    local base = { query = state.path, log_path = log(), cold = true }
+    local previous = { query = state.path, log_path = log() }
+    local run = { query = state.path, log_path = log(), cold = true }
+    local scan = "    {2} r1 = SCAN `cached_Other::q/1#22` OUTPUT In.0, In.1"
+    local delta = "    {2} r1 = SCAN `Big.lines#prev_delta` OUTPUT In.1, In.0"
+    local function big(millis, scanned, delta_count)
+      return {
+        {
+          predicateName = "Other::q/1#22",
+          evaluationStrategy = "IN_LAYER",
+          resultSize = 10,
+          ra = { rec = { delta, "    return r1" } },
+          pipelineRuns = { { raReference = "rec", counts = { delta_count } } },
+        },
+        {
+          predicateName = "Deep::Inner::Big.lines/0#dispred#77",
+          millis = millis,
+          resultSize = 20,
+          ra = { base = { scan, "    return r1" } },
+          pipelineRuns = { { raReference = "base", counts = { scanned } } },
+        },
+      }
+    end
+    local by_log = {
+      [base.log_path] = big(40, 20, 7),
+      [previous.log_path] = big(900, 3000, 7),
+      [run.log_path] = big(1200, 5000, 7),
+    }
+    local summary_events = performance.summary_events
+    performance.summary_events = function(entry, callback)
+      callback(by_log[entry.log_path])
+    end
+    local ok, err = pcall(function()
+      vim.list_extend(history, { base, previous, run })
+      vim.api.nvim_exec_autocmds("User", { pattern = "CodeqlQueryRun", data = run })
+      local cost = vim.api.nvim_create_namespace "codeql_xray_cost"
+      local row = vim.fn.match(ra_view.lines, "SCAN `Deep::Inner::big")
+      local d = vim.fn.match(ra_view.lines, "prev_delta")
+      local function at(r)
+        local out = {}
+        for _, m in ipairs(vim.api.nvim_buf_get_extmarks(ra_view.buf, cost, { r, 0 }, { r, -1 }, { details = true })) do
+          for _, chunk in ipairs(m[4].virt_text or {}) do
+            out[#out + 1] = vim.trim(chunk[1])
+          end
+        end
+        return out
+      end
+      -- the step made 3000 tuples the run before; the other one, as many
+      assert.are.same({ "5.0k", "was 3.0k" }, at(row))
+      assert.are.same({ "7" }, at(d))
+      local win = vim.fn.bufwinid(ra_view.buf)
+      assert.is_truthy(vim.wo[win].winbar:find("⏱ 1.2 s of 1.2 s cold, was 900 ms of 900 ms", 1, true))
+
+      performance.pin(base)
+      assert.are.same({ "5.0k", "was 20" }, at(row))
+      assert.is_truthy(vim.wo[win].winbar:find("cold, baseline 40 ms of 40 ms cold", 1, true))
+
+      -- the steps by their tuples, the most first
+      vim.api.nvim_set_current_win(win)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      vim.api.nvim_feedkeys("]h", "x", false)
+      assert.are.equal(row + 1, vim.api.nvim_win_get_cursor(0)[1])
+      vim.api.nvim_feedkeys("]h", "x", false)
+      assert.are.equal(d + 1, vim.api.nvim_win_get_cursor(0)[1])
+      -- none after the last
+      vim.v.errmsg = ""
+      vim.api.nvim_feedkeys("]h", "x", false)
+      assert.are.equal(d + 1, vim.api.nvim_win_get_cursor(0)[1])
+      assert.are.equal("", vim.v.errmsg)
+      vim.api.nvim_feedkeys("[h", "x", false)
+      assert.are.equal(row + 1, vim.api.nvim_win_get_cursor(0)[1])
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      vim.api.nvim_feedkeys("[h", "x", false)
+      assert.are.equal(d + 1, vim.api.nvim_win_get_cursor(0)[1])
+
+      -- the last run pinned instead, compared with nothing then
+      vim.api.nvim_feedkeys("B", "x", false)
+      assert.is_true(performance.is_baseline(run))
+      assert.are.same({ "5.0k", "was 3.0k" }, at(row))
+      vim.api.nvim_feedkeys("B", "x", false)
+      assert.is_nil(performance.baseline)
+    end)
+    performance.baseline = nil
+    performance.summary_events = summary_events
+    for i = #history, 1, -1 do
+      if vim.tbl_contains({ base, previous, run }, history[i]) then
+        table.remove(history, i)
+      end
+    end
+    assert(ok, err)
+  end)
+
   it("peeks at the same relation of the libraries in the other dump", function()
     vim.cmd "2wincmd w"
     local row = vim.fn.search "`Lib::helper"
