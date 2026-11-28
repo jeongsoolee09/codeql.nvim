@@ -352,6 +352,15 @@ Then you pick a source, a sink, or both, and the [graph viewer](#graph-viewer) s
 
 The gap between the `stops` of the source and the `starts` of the sink is where a missing step, or a model of it, would go. A `content mismatch` is where flow arrives without the contents the sink needs, like a plain `DataFlow::Global` from `req` to `eval(req.body.x)`, which needs taint tracking or a read step. `QL flow pick` picks another pair without running again.
 
+Edges are labelled with the kinds of steps flow takes along them, told from the partial path nodes at either end, so it works for any language:
+
+- `store c`, `read c`: the access path gains or loses `c` at its head
+- `call`, `return`, `return/jump`: forward flow enters a callable, returns to a call, or leaves a callable without telling which, by the call context of the flow (the `CcSomeCall`, `CcReturn(...)` of `toStringWithContext`) and the distance of the callable from the source
+- `across callables`: backward flow, which has no call context, moves to a callable at another distance from the sink
+- no label: a step within a callable that keeps the contents, value preserving or not
+
+The description of the selected node tells the whole stacks of contents of the flow there, rebuilt along the edges by pushing stores and popping reads: `Contents: [body, preTax]` forward from the source, `Contents needed: [body, preTax]` backward from the sink, where the label only has `[body, ... (2)]`. Its `Predecessors` and `Successors` show the kinds of their edges.
+
 ## Local Data Flow
 
 `QL view flow` shows the data flow nodes of the function or toplevel at the cursor and the local steps between them in the [graph viewer](#graph-viewer), with the node at the cursor selected. Each edge is labelled with the kind of step, which is what a flow configuration builds on:

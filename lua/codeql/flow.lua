@@ -80,18 +80,34 @@ function M.exploration_ql(module, limit, node_type)
     "    CodeqlNvimFwd::partialFlow(s, p, dist) and source = s.getNode() and node = p.getNode() and",
     "    text = p.toString())",
     "}",
-    string.format("query predicate codeqlNvimFwdEdges(%s a, %s b) {", t, t),
+    -- the partial path nodes of each step, with their call contexts and the
+    -- distances of their callables, tell what kind of step it is
+    string.format(
+      "query predicate codeqlNvimFwdEdges(%s a, %s b, string aText, string bText, int aDist, int bDist) {",
+      t,
+      t
+    ),
     "  exists(CodeqlNvimFwd::PartialPathNode x, CodeqlNvimFwd::PartialPathNode y |",
-    "    CodeqlNvimFwd::PartialPathGraph::edges(x, y) and a = x.getNode() and b = y.getNode() and a != b)",
+    "    CodeqlNvimFwd::PartialPathGraph::edges(x, y) and a = x.getNode() and b = y.getNode() and a != b and",
+    "    aText = x.toStringWithContext() and bText = y.toStringWithContext() and",
+    "    (if exists(x.getSourceDistance()) then aDist = x.getSourceDistance() else aDist = -1) and",
+    "    (if exists(y.getSourceDistance()) then bDist = y.getSourceDistance() else bDist = -1))",
     "}",
     string.format("query predicate codeqlNvimRev(%s sink, %s node, string text, int dist) {", t, t),
     "  exists(CodeqlNvimRev::PartialPathNode s, CodeqlNvimRev::PartialPathNode p |",
     "    CodeqlNvimRev::partialFlow(p, s, dist) and sink = s.getNode() and node = p.getNode() and",
     "    text = p.toString())",
     "}",
-    string.format("query predicate codeqlNvimRevEdges(%s a, %s b) {", t, t),
+    string.format(
+      "query predicate codeqlNvimRevEdges(%s a, %s b, string aText, string bText, int aDist, int bDist) {",
+      t,
+      t
+    ),
     "  exists(CodeqlNvimRev::PartialPathNode x, CodeqlNvimRev::PartialPathNode y |",
-    "    CodeqlNvimRev::PartialPathGraph::edges(x, y) and a = x.getNode() and b = y.getNode() and a != b)",
+    "    CodeqlNvimRev::PartialPathGraph::edges(x, y) and a = x.getNode() and b = y.getNode() and a != b and",
+    "    aText = x.toString() and bText = y.toString() and",
+    "    (if exists(x.getSinkDistance()) then aDist = x.getSinkDistance() else aDist = -1) and",
+    "    (if exists(y.getSinkDistance()) then bDist = y.getSinkDistance() else bDist = -1))",
     "}",
     "",
   }, "\n")
@@ -99,9 +115,14 @@ end
 
 -- returns what the partial path node TEXT of the node labeled LABEL tells of
 -- the flow there, its type and access path: only the head content of the
--- access path and its length are tracked, `[c]` and `[c, ... (n)]`
+-- access path and its length are tracked, `[c]` and `[c, ... (n)]`, and the
+-- call context of forward flow when it ends in ` <CONTEXT>`
 function M.parse_text(text, label)
   local result, rest, ap = {}, nil, nil
+  local body, ctx = text:match "^(.*) <(Cc.*)>$"
+  if body then
+    text, result.ctx = body, ctx
+  end
   if label and text:sub(1, #label) == label then
     -- what follows the node: ` [Ext]` for its implicit reads, ` : TYPE`,
     -- ` [AP]`, both or neither
@@ -153,6 +174,92 @@ function M.shown_aps(aps, max, empty)
     text = text .. string.format(" +%d", #sorted - max)
   end
   return text
+end
+
+local CALL_CONTEXTS = { CcCallSpecific = true, CcSomeCall = true }
+
+-- returns the kind of a step of flow between partial path nodes A and B, as
+-- parsed by `M.parse_text`, in callables A_DIST and B_DIST away from the
+-- source or sink (-1 or nil when unknown), or nil for a step within a
+-- callable that keeps the contents.  The contents tell stores and reads
+-- apart, and the call context of forward flow, set on entering and leaving
+-- callables, tells calls from returns and jumps; the distances alone, all
+-- backward flow has, only tell that flow leaves a callable.
+function M.step_kind(a, b, a_dist, b_dist)
+  local la, lb = a.len or 0, b.len or 0
+  if lb == la + 1 then
+    return "store " .. b.head
+  elseif lb == la - 1 then
+    return "read " .. a.head
+  end
+  local moved = a_dist and b_dist and a_dist >= 0 and b_dist >= 0 and a_dist ~= b_dist
+  if b.ctx and (moved or a.ctx ~= b.ctx) then
+    if CALL_CONTEXTS[b.ctx] then
+      return "call"
+    elseif b.ctx:match "^CcReturn" then
+      return "return"
+    end
+    return "return/jump"
+  elseif moved then
+    return "across callables"
+  end
+end
+
+-- walks the STEPS of flow, `{ from, to, a, b }` tables with the parsed
+-- partial path nodes A of FROM and B of TO, from the node keyed ROOT with no
+-- contents, backward when BACKWARD, and calls VISIT with the key of every
+-- node reached and the whole stack of contents it is reached with, the head
+-- first: partial path nodes only tell the head and the length of it.  Stops
+-- at MAX stacks for a node, 4 by default.
+function M.content_stacks(steps, root, backward, visit, max)
+  max = max or 4
+  local by_from = {}
+  for _, step in ipairs(steps) do
+    local from, here, there = step.from, step.a, step.b
+    if backward then
+      from, here, there = step.to, step.b, step.a
+    end
+    by_from[from] = by_from[from] or {}
+    table.insert(by_from[from], { to = backward and step.from or step.to, here = here, there = there })
+  end
+  local seen, count, queue = {}, {}, { { root, {} } }
+  local function enqueue(key, stack)
+    local id = key .. "\0" .. table.concat(stack, "\1")
+    if not seen[id] and (count[key] or 0) < max then
+      seen[id], count[key] = true, (count[key] or 0) + 1
+      visit(key, stack)
+      table.insert(queue, { key, stack })
+    end
+  end
+  seen[root .. "\0"], count[root] = true, 1
+  visit(root, {})
+  local i = 1
+  while queue[i] do
+    local key, stack = queue[i][1], queue[i][2]
+    i = i + 1
+    for _, step in ipairs(by_from[key] or {}) do
+      local lh, lt = step.here.len or 0, step.there.len or 0
+      if lh == #stack and (lh == 0 or step.here.head == stack[1]) then
+        local next = stack
+        if lt == lh + 1 then
+          next = vim.list_extend({ step.there.head }, stack)
+        elseif lt == lh - 1 then
+          next = vim.list_slice(stack, 2)
+        end
+        enqueue(step.to, next)
+      end
+    end
+  end
+end
+
+-- the content STACKS of a node as shown in its details
+function M.shown_stacks(stacks)
+  return table.concat(
+    vim.tbl_map(function(stack)
+      return "[" .. table.concat(stack, ", ") .. "]"
+    end, stacks),
+    "  "
+  )
 end
 
 -- the access paths both in A and in B, in the order of A
@@ -250,22 +357,46 @@ function M.build(data, source, sink)
       end
     end
   end
-  local edges, linked = {}, {}
+  local edges, linked, steps = {}, {}, { fwd = {}, rev = {} }
   local function link(rows, side)
     for _, row in ipairs(rows or {}) do
       local a, b = infos[entity_key(row[1])], infos[entity_key(row[2])]
       if a and b and a[side] and b[side] then
         local ka, kb = entity_key(row[1]), entity_key(row[2])
         a.out[side], b.into[side] = true, true
-        if not linked[ka .. "->" .. kb] then
-          linked[ka .. "->" .. kb] = true
-          table.insert(edges, { ka, kb })
+        local edge = linked[ka .. "->" .. kb]
+        if not edge then
+          edge = { ka, kb, kinds = {} }
+          linked[ka .. "->" .. kb] = edge
+          table.insert(edges, edge)
+        end
+        if row[3] and row[4] then
+          local pa, pb = M.parse_text(row[3], a.entity.label), M.parse_text(row[4], b.entity.label)
+          local kind = M.step_kind(pa, pb, row[5], row[6])
+          if kind and not vim.tbl_contains(edge.kinds, kind) then
+            table.insert(edge.kinds, kind)
+          end
+          table.insert(steps[side], { from = ka, to = kb, a = pa, b = pb })
         end
       end
     end
   end
   link(data.fwd_edges, "fwd")
   link(data.rev_edges, "rev")
+  if source then
+    M.content_stacks(steps.fwd, source_key, false, function(key, stack)
+      local node = infos[key]
+      node.stacks = node.stacks or { fwd = {}, rev = {} }
+      table.insert(node.stacks.fwd, stack)
+    end)
+  end
+  if sink then
+    M.content_stacks(steps.rev, sink_key, true, function(key, stack)
+      local node = infos[key]
+      node.stacks = node.stacks or { fwd = {}, rev = {} }
+      table.insert(node.stacks.rev, stack)
+    end)
+  end
 
   local lines, nodes, ids = { "digraph {" }, {}, {}
   local graph = require "codeql.graph"
@@ -312,11 +443,23 @@ function M.build(data, source, sink)
     end
     node.label = label
     local url = graph.bqrs_nodes({ tuples = { { node.entity } } })[1].url
-    table.insert(nodes, { label = label, url = url, flow = node })
+    local details = {}
+    if node.stacks and #node.stacks.fwd > 0 then
+      table.insert(details, "Contents: " .. M.shown_stacks(node.stacks.fwd))
+    end
+    if node.stacks and #node.stacks.rev > 0 then
+      table.insert(details, "Contents needed: " .. M.shown_stacks(node.stacks.rev))
+    end
+    table.insert(nodes, { label = label, url = url, flow = node, details = details })
     table.insert(lines, string.format('  %d["label"="%s"; ];', i - 1, (label:gsub('[\\"]', "\\%0"))))
   end
   for _, edge in ipairs(edges) do
-    table.insert(lines, string.format("  %d -> %d[];", ids[edge[1]], ids[edge[2]]))
+    if #edge.kinds > 0 then
+      local text = table.concat(edge.kinds, " | "):gsub('[\\"]', "\\%0")
+      table.insert(lines, string.format('  %d -> %d["label"="%s"; ];', ids[edge[1]], ids[edge[2]], text))
+    else
+      table.insert(lines, string.format("  %d -> %d[];", ids[edge[1]], ids[edge[2]]))
+    end
   end
   table.insert(lines, "}")
   local by_key = {}
