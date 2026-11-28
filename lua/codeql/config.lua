@@ -43,6 +43,11 @@ function M.setup(opts)
       -- it makes to be told it blows up, as by VS Code
       blowup = 50,
     },
+    flow = {
+      -- how many callables away from sources and sinks `:QL flow explore`
+      -- follows partial flow, more takes longer and draws bigger graphs
+      exploration_limit = 3,
+    },
     graph = {
       -- how `@kind graph` results are shown at first: "text" draws them as a
       -- diagram, "dot" shows their dot source, and image formats of graphviz

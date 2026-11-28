@@ -12,6 +12,7 @@ Neovim plugin to help writing and testing CodeQL queries.
 - Result browser, paginated and sortable, with results as diagnostics
 - Graph viewer for `@kind graph` results and control flow graphs, drawn as text like `undo-tree-visualize`
 - Query x-ray, the DIL and RA a query compiles to beside it, like Compiler Explorer
+- Data flow exploration, how far flow gets from a source and to a sink, to find where an expected alert gets lost
 - Alert and location navigation from source buffers
 - Database history per project
 - Query formatting
@@ -166,6 +167,9 @@ require("codeql").setup {
     page_size = 200,
     diagnostics = true,
   },
+  flow = {
+    exploration_limit = 3,
+  },
   panel = {
     width = 50,
     pos = "botright",
@@ -228,6 +232,8 @@ Raw results are sorted, then filtered, then projected to the columns chosen, and
 - `QL results diagnostics`: Toggles diagnostics for the results of the current page.
 - `QL results locations`: Picks one of the locations of the current page to go to.
 - `QL results path-graph`: Shows the paths of the path-problem result at the cursor of the panel as a graph, see [Graph Viewer](#graph-viewer).
+- `QL flow explore [module] [limit]`: Explores the partial flow of the flow module of the query buffer from sources and to sinks, then shows the flow from a source and to a sink you pick as a graph, see [Data Flow Exploration](#data-flow-exploration).
+- `QL flow pick`: Picks another source and sink of the last flow exploration.
 - `QL alert next|prev`: Goes to the next or previous alert, from any window.
 - `QL alert next-location|prev-location`: Goes to the next or previous location of the current alert.
 - `QL alert copy-location`: Copies the current location as `file:line:column`.
@@ -327,6 +333,20 @@ While an AST graph is shown, moving the cursor in its source file selects the in
 - `<S-Tab>` / `zR`, `zM`: unfold or fold all nodes
 - `gr`: redraw
 - `q`: close
+
+## Data Flow Exploration
+
+When a path-problem query misses an alert you expect, `QL flow explore` shows how far flow gets. It runs a copy of the query buffer, unsaved changes included, with partial flow predicates of its flow module appended: `FlowExplorationFwd` from every source and `FlowExplorationRev` to every sink, up to `flow.exploration_limit` callables away (3 by default). The flow module is the one the query defines as a `Global` data flow or taint tracking module, or whose `PathGraph` it imports or whose `flowPath` / `flow` it asks for; give another name, or a limit, as arguments. The copy is a hidden `.codeql-nvim-flow-*.ql` file next to the query, so that its pack and imports resolve, and is removed after the run. Everything runs in the query server, no other process is involved.
+
+Then you pick a source, a sink, or both, and the [graph viewer](#graph-viewer) shows the flow forward from the source and backward to the sink. Node labels show the access paths of the flow there, the head content and the length, like `[password]` or `[body, ... (2)]`, forward ones where there are, else the ones the sink needs, shortest first. Nodes are marked:
+
+- `<source>`, `<sink>`: the picked source and sink
+- `<path>`: reached both from the source and backward from the sink
+- `<stops>`: forward flow ends there short of the sink
+- `<starts>`: backward flow ends there short of the source
+- `<implicit read>`: contents are read implicitly there, as configured for sinks and additional steps
+
+The gap between the `stops` of the source and the `starts` of the sink is where a missing step, or a model of it, would go. `QL flow pick` picks another pair without running again.
 
 ## Query X-Ray
 

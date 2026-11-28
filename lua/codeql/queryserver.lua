@@ -266,6 +266,10 @@ function M.run_query(opts)
       on_done(false)
     end
     if resp["resultType"] == 0 then
+      if opts.on_results and util.is_file(bqrsPath) then
+        -- the caller reads the results, not the results panel
+        return opts.on_results(bqrsPath)
+      end
       if util.is_file(bqrsPath) then
         util.bqrs_info({
           bqrs_path = bqrsPath,
