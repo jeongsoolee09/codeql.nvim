@@ -137,6 +137,7 @@ Use `QL query run` or `QL query quick-eval` commands or `qr`, `qp` shortcuts res
 - results.page_size: Rows of raw results shown per page (default: 200)
 - results.sarif_page_size: Alerts of problem and path-problem queries shown per page (default: 100)
 - results.page_cache_size: Pages of decoded results kept in memory (default: 50)
+- results.large_threshold: Ask before sorting or filtering raw result sets of more rows than this, `false` to never ask (default: 50000)
 - results.diagnostics: Show the results of the current page as diagnostics (default: false)
 - evaluator_log: Write an evaluator log for each query run, for `QL history performance` (default: true)
 - performance.max_predicates: Predicates shown in a performance summary (default: 300)
@@ -216,7 +217,13 @@ require("codeql").setup {
 - `QL history hotspots`: Lists the relations of the last run of the current query by their blowup: the most tuples a step of the relation made, its peak, over the larger of the relation's largest input and its result, beside the same relation in the run before, hashes aside, with the times faster (`DiagnosticOk`) and slower (`DiagnosticError`) than before. A relation the run before computed shows `cached` when this run read it from the cache, and `gone` when it didn't need it, after the others. `s` sorts by blowup, time or change in time, `<CR>` goes to the QL of the relation, and `r` to the step of its peak in the RA of the x-ray, or else in its own RA. `b` pins the run as the baseline: the later runs of the query compare with it rather than with the run before them, `(baseline)` in the title, until `b` on it again unpins it. A warm run reading from the cache what the other computed suggests `QL query run-cold`, and a cold run says `cold`.
 - `QL results next|prev|first|last`: Shows another page of results.
 - `QL results page [n]`: Shows the page `n` of results.
-- `QL results sort [column] [asc|desc]`: Sorts raw results by a column, 0-based.
+- `QL results sort [keys]`: Sorts raw results by columns, like `name, count desc`, each named or 0-based and ascending by default. No keys restore the original order.
+- `QL results filter [condition]`: Shows only the raw results that also meet a condition, like `count >= 10` or `name ~ ^get`. `=`, `!=`, `<`, `<=`, `>` and `>=` compare numbers when both sides are numbers and text otherwise, `~` and `!~` match a Vim regexp. Entities compare by their label. Values with spaces or quotes can be quoted, like `name = "a b"`.
+- `QL results unfilter [n|all]`: Removes a condition of the filter.
+- `QL results columns [columns]`: Shows only some columns of raw results, in the given order, like `count, name`. Filters can still use the hidden ones. No columns show all of them.
+- `QL results reset`: Shows raw results unsorted, unfiltered and with all their columns.
+
+Raw results are sorted, then filtered, then projected to the columns chosen, and the panel header shows each. Sorting writes a sorted copy of the result set next to the BQRS file, reused later, and filtering decodes the whole result set once. Choosing another result set starts over.
 - `QL results set [name]`: Chooses the result set of raw results to show.
 - `QL results diagnostics`: Toggles diagnostics for the results of the current page.
 - `QL results locations`: Picks one of the locations of the current page to go to.
@@ -270,7 +277,10 @@ After running a query or quick evaluating a predicate, results will be rendered 
 - `K`: show context snippet
 - `>` / `<`: next / previous page of results
 - `gp`: go to a page of results
-- `S`: sort the results by a column
+- `S`: sort the results by columns
+- `W` / `gW`: add a condition to the results filter / remove one
+- `V`: choose the columns of the results to show
+- `X`: reset the sort, filter and columns of the results
 - `R`: choose the result set
 - `D`: toggle diagnostics for the results
 - `]a` / `[a`: next / previous alert

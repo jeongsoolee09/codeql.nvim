@@ -29,6 +29,8 @@ function M.setup(opts)
       sarif_page_size = 100,
       -- number of decoded result pages kept in memory
       page_cache_size = 50,
+      -- ask before sorting or filtering result sets of more rows, false to never ask
+      large_threshold = 50000,
       -- show the results of the current page as diagnostics in source buffers
       diagnostics = false,
     },
