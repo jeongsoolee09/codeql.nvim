@@ -110,15 +110,31 @@ describe("flow exploration", function()
   it("marks the nodes both flows reach as a path", function()
     local joined = vim.deepcopy(data)
     -- backward flow gets back to the source, forward flow misses b -> c
-    vim.list_extend(joined.rev, { { k, b, "b", 1 }, { k, a, "a", 1 }, { k, s, "s", 1 } })
+    vim.list_extend(joined.rev, { { k, b, "b", 1 }, { k, a, "a [f]", 1 }, { k, s, "s", 1 } })
     vim.list_extend(joined.rev_edges, { { a, b }, { s, a } })
     -- forward flow reaches the sink another way, and ends there
     table.insert(joined.fwd, { s, k, "k", 2 })
+    -- contents read implicitly at the sink, besides none
+    table.insert(joined.rev, { k, k, "k [Ext] [x]", 0 })
     local _, nodes = flow.build(joined, s, k)
     assert.equals("source,path", marks(nodes, "s"))
     assert.equals("path", marks(nodes, "a"))
     assert.equals("path,stops", marks(nodes, "b"))
     assert.equals("implicit read", marks(nodes, "c"))
-    assert.equals("sink,path", marks(nodes, "k"))
+    assert.equals("sink,path,implicit read", marks(nodes, "k"))
+    -- only the access paths both have are shown
+    assert.equals("a [f]  <path>", nodes[2].label)
+  end)
+
+  it("marks nodes both flows reach with different contents", function()
+    local needs = vim.deepcopy(data)
+    -- the sink needs contents on the source, which flow from it doesn't have
+    vim.list_extend(needs.rev, { { k, b, "b [h]", 1 }, { k, a, "a [h, ... (2)]", 1 }, { k, s, "s [h, ... (3)]", 1 } })
+    vim.list_extend(needs.rev_edges, { { a, b }, { s, a } })
+    local _, nodes = flow.build(needs, s, k)
+    assert.equals("source,content mismatch", marks(nodes, "s"))
+    assert.equals("s has [] needs [h, ... (3)]  <source, content mismatch>", nodes[1].label)
+    assert.equals("content mismatch", marks(nodes, "a"))
+    assert.equals("content mismatch,stops", marks(nodes, "b"))
   end)
 end)
