@@ -80,6 +80,32 @@ describe("graph nodes", function()
     assert.is_nil(graph.match_nodes(dot, { nodes[2], nodes[1] }))
     assert.is_nil(graph.match_nodes(dot, { nodes[2] }))
   end)
+
+  it("are located by their range and label, or else as the innermost one around a position", function()
+    local function at(label, sl, sc, el, ec)
+      return {
+        label = label,
+        url = { uri = "file:///a.js", startLine = sl, startColumn = sc, endLine = el, endColumn = ec },
+      }
+    end
+    local nodes = {
+      { label = "?" },
+      at("f", 1, 1, 3, 1),
+      at("[post update] req", 2, 5, 2, 7),
+      at("req.body", 2, 5, 2, 12),
+      at("req", 2, 5, 2, 7),
+      at("x", 2, 6, 2, 6),
+    }
+    assert.equals(4, graph.located(nodes, { 2, 5, 2, 12 }))
+    assert.equals(5, graph.located(nodes, { 2, 5, 2, 7, label = "req" }))
+    assert.equals(3, graph.located(nodes, { 2, 5, 2, 7, label = "[post update] req" }))
+    assert.equals(3, graph.located(nodes, { 2, 5, 2, 7 }))
+    assert.equals(3, graph.located(nodes, { 2, 5 }))
+    assert.equals(6, graph.located(nodes, { 2, 6 }))
+    assert.equals(4, graph.located(nodes, { 2, 9 }))
+    assert.equals(2, graph.located(nodes, { 3, 1 }))
+    assert.is_nil(graph.located(nodes, { 4, 1 }))
+  end)
 end)
 
 describe("graph layout", function()
@@ -615,6 +641,41 @@ describe("graph viewer", function()
         return mark[4].hl_group
       end, bold)
     )
+  end)
+
+  it("selects the node at a position, and shows the local flow of its function", function()
+    bufnr = graph.open(write(diamond), diamond_nodes, { position = { 3, 2 } })
+    state = graph._state(bufnr)
+    assert.equals(3, state.selected)
+    local codeql = require "codeql"
+    local run, ran = codeql.run_print_local_flow, nil
+    codeql.run_print_local_flow = function(...)
+      ran = { ... }
+    end
+    press "L"
+    codeql.run_print_local_flow = run
+    assert.same({ "src/a.js", { 3, 1, 3, 3, label = "else" } }, ran)
+  end)
+
+  it("opens a graph from another one below it, leaving it be", function()
+    local first_win = vim.api.nvim_get_current_win()
+    local second = graph.open(write(diamond), diamond_nodes, { selected = 2 })
+    local second_win = vim.api.nvim_get_current_win()
+    assert.are_not.equal(first_win, second_win)
+    assert.equals(bufnr, vim.api.nvim_win_get_buf(first_win))
+    assert.equals(second, vim.api.nvim_win_get_buf(second_win))
+    -- visiting a node shows its source in the window that isn't a graph
+    local target
+    panel.jump_to_node = function(_, opts)
+      target = opts.target_winid
+    end
+    press "<CR>"
+    assert.is_true(vim.api.nvim_win_is_valid(target))
+    assert.are_not.equal("codeql_graph", vim.bo[vim.api.nvim_win_get_buf(target)].filetype)
+    assert.equals(bufnr, vim.api.nvim_win_get_buf(first_win))
+    press "q"
+    assert.equals(first_win, vim.api.nvim_get_current_win())
+    assert.is_not_nil(graph._state(bufnr))
   end)
 
   it("draws graphs with unknown nodes", function()

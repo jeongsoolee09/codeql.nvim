@@ -352,6 +352,24 @@ function M.run_print_cfg()
   M.run_templated_query("printCfg", fname)
 end
 
+-- shows the local data flow graph of the function at POSITION, a { line,
+-- column } pair, 1-based, of the source archive file FNAME, or else at the
+-- cursor of the current ql:/ buffer, with the node at the position selected
+function M.run_print_local_flow(fname, position)
+  if not fname then
+    local bufname = vim.fn.bufname(vim.api.nvim_get_current_buf())
+    if not vim.startswith(bufname, "ql:/") then
+      util.err_message "Not a ql:/ buffer"
+      return
+    end
+    fname = vim.split(bufname, "://")[2]
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    position = { cursor[1], cursor[2] + 1 }
+  end
+  util.message(string.format("Cooking up local flow for %s:%d, please hold.", vim.fs.basename(fname), position[1]))
+  return M.run_templated_query("printLocalFlow", fname, nil, { position = position })
+end
+
 -- prints the AST of the current ql:/ buffer, or shows it AS_GRAPH, with the
 -- innermost node at the cursor selected
 function M.run_print_ast(as_graph)
@@ -407,8 +425,11 @@ end
 
 -- runs the templated query QUERY_NAME, like printAst, for the source archive
 -- file FNAME.  ON_DONE, if any, is called with whether its results were
--- processed.  Returns whether the query was started.
-function M.run_templated_query(query_name, fname, on_done)
+-- processed.  OPTS may give the selected `position`, a { line, column } pair,
+-- 1-based, instead of the cursor's, whose node is then selected in graph
+-- results.  Returns whether the query was started.
+function M.run_templated_query(query_name, fname, on_done, opts)
+  opts = opts or {}
   local bufnr = vim.api.nvim_get_current_buf()
   local dbPath = config.database.path
   local ft = vim.fn.fnamemodify(fname, ":e")
@@ -425,7 +446,11 @@ function M.run_templated_query(query_name, fname, on_done)
   else
     path = vim.fn.getcwd()
   end
-  local position = vim.api.nvim_win_get_cursor(0)
+  local position = opts.position
+  if not position then
+    local cursor = vim.api.nvim_win_get_cursor(0)
+    position = { cursor[1], cursor[2] + 1 }
+  end
   local queryPath = string.format("%s/%s%s.ql", path, path_modifier, query_name)
   local additional_packs
   -- library packs of the package cache have no lock file to resolve their
@@ -467,7 +492,7 @@ function M.run_templated_query(query_name, fname, on_done)
     vim.notify("Cannot resolve QL library paths for: " .. query_name, 2)
     return false
   end
-  local opts = {
+  return require("codeql.queryserver").run_query {
     additional_packs = additional_packs,
     quick_eval = false,
     bufnr = bufnr,
@@ -479,11 +504,11 @@ function M.run_templated_query(query_name, fname, on_done)
     templateValues = {
       selectedSourceFile = "/" .. fname,
       selectedSourceLine = tostring(position[1]),
-      selectedSourceColumn = tostring(position[2] + 1),
+      selectedSourceColumn = tostring(position[2]),
     },
+    position = opts.position,
     on_done = on_done,
   }
-  return require("codeql.queryserver").run_query(opts)
 end
 
 function M.get_permalink()
@@ -900,6 +925,12 @@ local commands = {
       description = "Print the CFG for the current scope",
       handler = function()
         M.run_print_cfg()
+      end,
+    },
+    flow = {
+      description = "Show the local data flow graph of the function at the cursor",
+      handler = function()
+        M.run_print_local_flow()
       end,
     },
   },

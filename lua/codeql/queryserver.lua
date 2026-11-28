@@ -284,6 +284,7 @@ function M.run_query(opts)
           quick_eval = opts.quick_eval,
           count_only = opts.count_only,
           cold = opts.cold,
+          position = opts.position,
           on_done = opts.on_done,
         }, loader.process_results)
       end

@@ -124,8 +124,19 @@ describe("the AST viewer", function()
     assert.equals("Cooking up AST for index.js, please hold.", notified)
     -- and so does a CFG
     codeql.run_print_cfg()
-    codeql.run_templated_query, vim.notify = run, notify
     assert.same({ "printCfg", "db/src/index.js" }, ran)
     assert.equals("Cooking up CFG for index.js, please hold.", notified)
+    -- and so does a local flow graph, of the function at the cursor or at a node
+    codeql.run_templated_query = function(name, fname, on_done, opts)
+      ran = { name, fname, on_done or false, opts }
+    end
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    codeql.run_print_local_flow()
+    local cursor_ran, cursor_notified = ran, notified
+    codeql.run_print_local_flow("db/src/lib.js", { 7, 1 })
+    codeql.run_templated_query, vim.notify = run, notify
+    assert.same({ "printLocalFlow", "db/src/index.js", false, { position = { 1, 1 } } }, cursor_ran)
+    assert.equals("Cooking up local flow for index.js:1, please hold.", cursor_notified)
+    assert.same({ "printLocalFlow", "db/src/lib.js", false, { position = { 7, 1 } } }, ran)
   end)
 end)

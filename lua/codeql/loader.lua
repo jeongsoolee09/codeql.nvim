@@ -97,7 +97,8 @@ function M.process_results(opts, info)
     return
   elseif not opts.counted then
     -- the results of templated queries show up by themselves
-    local processing = (templated or vim.endswith(queryPath, "/printCfg.ql")) and util.debug or util.message
+    local graphed = vim.endswith(queryPath, "/printCfg.ql") or vim.endswith(queryPath, "/printLocalFlow.ql")
+    local processing = (templated or graphed) and util.debug or util.message
     processing(string.format("Processing %d results for %s", count, queryPath))
   end
 
@@ -160,7 +161,7 @@ function M.process_results(opts, info)
       vim.schedule_wrap(function(_)
         local path = resultsPath .. "/" .. id .. ".dot"
         if util.is_file(path) then
-          M.load_dot_results(path, bqrsPath, info)
+          M.load_dot_results(path, bqrsPath, info, opts.position)
         else
           util.err_message("Error: Cant find DOT results at " .. path)
         end
@@ -225,8 +226,9 @@ function M.load_sarif_results(path)
 end
 
 -- shows the graph of the dot file at PATH, with the locations of its nodes
--- read from the `nodes` result set of the graph results at BQRS_PATH
-function M.load_dot_results(path, bqrs_path, info)
+-- read from the `nodes` result set of the graph results at BQRS_PATH, and the
+-- node at POSITION, if any, selected, see `codeql.graph.located`
+function M.load_dot_results(path, bqrs_path, info, position)
   local graph = require "codeql.graph"
   local has_nodes = false
   for _, resultset in ipairs(info and info["result-sets"] or {}) do
@@ -242,7 +244,7 @@ function M.load_dot_results(path, bqrs_path, info)
     cmd,
     vim.schedule_wrap(function(json)
       local decoded = json and util.json_decode(json)
-      graph.open(path, decoded and graph.bqrs_nodes(decoded))
+      graph.open(path, decoded and graph.bqrs_nodes(decoded), { position = position })
     end)
   )
 end

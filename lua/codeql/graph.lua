@@ -776,6 +776,41 @@ local function contains(url, position)
     and before(position, { url.endLine or url.startLine, url.endColumn or math.huge })
 end
 
+-- returns the id of the node of NODES, see `M.bqrs_nodes`, at POSITION, a
+-- { line, column } pair that may go on with the end line and column of the
+-- node and have its `label`: the node with that range, preferably with that
+-- label, as nodes like those of data flow share ranges, or else the innermost
+-- node containing POSITION, if any
+function M.located(nodes, position)
+  local best, best_rank
+  for id, node in ipairs(nodes or {}) do
+    local url = node.url
+    if contains(url, position) then
+      local exact = url.startLine == position[1]
+        and (url.startColumn or 1) == position[2]
+        and url.endLine == position[3]
+        and url.endColumn == position[4]
+      local rank = {
+        exact and 1 or 0,
+        exact and position.label and normalize(node.label) == normalize(position.label) and 1 or 0,
+        -((url.endLine or url.startLine) - url.startLine),
+        -((url.endColumn or 0) - (url.startColumn or 1)),
+      }
+      local better = not best_rank
+      for i = 1, #rank do
+        if better or rank[i] ~= best_rank[i] then
+          better = better or rank[i] > best_rank[i]
+          break
+        end
+      end
+      if better then
+        best, best_rank = id, rank
+      end
+    end
+  end
+  return best
+end
+
 -- returns the dot source of the graph of the AST ROOTS, see
 -- `codeql.ast.build_ast`, its nodes like those of `M.bqrs_nodes`, and the
 -- node of the innermost AST node containing POSITION, a { line, column }
@@ -960,9 +995,16 @@ end
 -- returns the window to show the nodes of the graph of STATE in, see
 -- `util.other_window', or else a new one
 local function source_window(state)
-  local win = util.other_window(state.bufnr)
-  if win then
-    return win
+  -- like `util.other_window`, but leaving other graphs alone too
+  local candidates = { vim.fn.win_getid(vim.fn.winnr "#") }
+  vim.list_extend(candidates, vim.api.nvim_tabpage_list_wins(0))
+  for _, win in ipairs(candidates) do
+    if win ~= 0 and vim.api.nvim_win_get_config(win).relative == "" then
+      local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
+      if not vim.tbl_contains({ "codeql_graph", "codeql_panel", "codeql_performance" }, ft) then
+        return win
+      end
+    end
   end
   vim.cmd "aboveleft vsplit"
   local win = vim.api.nvim_get_current_win()
@@ -1606,6 +1648,26 @@ function actions.visit(state)
   visit(state, node_at(state, cursor[1] - 1, cursor[2]) or state.selected)
 end
 
+-- shows the local data flow graph of the function of the selected node, with
+-- the node selected
+function actions.local_flow(state)
+  local id = state.selected
+  local node = id and state.nodes and state.nodes[id]
+  if not node then
+    return warn "The node locations of this graph are unknown"
+  elseif not node.url then
+    return warn(string.format("Node %s has no location", label(state, id)))
+  end
+  local url = node.url
+  local fname = util.uri_to_fname(url.uri):gsub("^/", "")
+  -- the nodes of flow exploration are labelled with more than their name
+  local name = node.flow and node.flow.entity and node.flow.entity.label or node.label
+  require("codeql").run_print_local_flow(
+    fname,
+    { url.startLine, url.startColumn or 1, url.endLine, url.endColumn, label = name }
+  )
+end
+
 -- picks a node by its label and visits it
 pick = function(state)
   if not state.nodes then
@@ -1861,6 +1923,9 @@ local function set_keymaps(bufnr)
   map("t", function()
     M.act "turn"
   end, "graph: turn the diagram")
+  map("L", function()
+    M.act "local_flow"
+  end, "graph: local flow of the node's function")
   local folds = {
     za = "toggle",
     ["<Tab>"] = "toggle",
@@ -1963,9 +2028,10 @@ end
 
 -- shows the graph of the dot file at DOT_PATH, with the NODES of the `nodes`
 -- result set of the graph results, see `M.bqrs_nodes`, in a window.  OPTS
--- may select a node at first, make it `compact` to list the short labels of
--- nodes in rows, see `M.short_label`, and draw trees with `direction` "right"
--- from left to right.
+-- may select a node at first, or the node at `position`, see `M.located`,
+-- make it `compact` to list the short labels of nodes in rows, see
+-- `M.short_label`, and draw trees with `direction` "right" from left to
+-- right.
 function M.open(dot_path, nodes, opts)
   opts = opts or {}
   local bufnr = graph_buffer(dot_path)
@@ -1989,13 +2055,22 @@ function M.open(dot_path, nodes, opts)
   if opts.direction == "right" and state.graph and state.graph.tree_roots then
     state.direction = "right"
   end
-  if state.graph and state.graph.places[opts.selected or 0] then
-    state.selected = opts.selected
+  local selected = opts.selected
+  if opts.position and state.nodes then
+    selected = M.located(state.nodes, opts.position) or selected
+  end
+  if state.graph and state.graph.places[selected or 0] then
+    state.selected = selected
   end
   graphs[bufnr] = state
   local win = windows(bufnr)[1]
   if win then
     vim.api.nvim_set_current_win(win)
+  elseif vim.bo.filetype == "codeql_graph" then
+    -- a graph opened from another one, like the local flow of one of its
+    -- nodes, goes below it, so that `q` gets back to it
+    vim.cmd "belowright split"
+    vim.api.nvim_win_set_buf(0, bufnr)
   else
     -- like Emacs' `switch-to-buffer-other-window', so that what the graph
     -- was opened from stays beside it
